@@ -59,7 +59,7 @@ let fails = 0; const ok = (m, c, x) => { console.log(c ? 'ok  ' : 'FAIL', m, x =
       return {cash:c.sales, card:c.cardSales, via:c.via, stVia:st.via, stCard:st.card, je}; });
     ok('Cash box counts only real cash (10,000); non-cash 25,000', m.cash === 10000 && m.card === 25000 && m.stCard === 25000, m);
     ok('Totals by kind: card 10,000, Zain Cash 10,000, Qi card 5,000', m.via.card === 10000 && m.via.zain === 10000 && m.via.qi === 5000 && JSON.stringify(m.stVia) === JSON.stringify(m.via), m.via);
-    ok('Accounts: Zain Cash and Qi card sales named, debited to 1010 like card', m.je.some(x => /Sale paid by Zain Cash .*1010:10000/.test(x)) && m.je.some(x => /Sale paid by cash and Qi card .*1000:10000.*1010:5000/.test(x)), m.je);
+    ok('Accounts: Zain Cash and Qi card sales named, debited to their own accounts 1011 and 1012', m.je.some(x => /Sale paid by Zain Cash .*1011:10000/.test(x)) && m.je.some(x => /Sale paid by cash and Qi card .*1000:10000.*1012:5000/.test(x)) && m.je.some(x => /Sale paid by card .*1010:10000/.test(x)), m.je);
     await p.evaluate(() => { closeSheet(); render(); }); await p.waitForTimeout(100);
     const list = await p.evaluate(() => document.getElementById('view').innerText);
     await p.evaluate(() => { S.tab = 'home'; render(); }); await p.waitForTimeout(100);

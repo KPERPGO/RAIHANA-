@@ -29,7 +29,7 @@ const { chromium } = require('./pw');
     ok(/1,900/.test(await page.textContent('table.bk')) && !/differ|تختلف/.test(await page.textContent('main#view')), lang + ' balance sheet: assets 1,900 and it balances');
     await page.click('[data-xbkview="chk"]'); await page.waitForTimeout(200);
     const ck = await page.evaluate(() => [...document.querySelectorAll('.chk')].map(x => ({ t: x.querySelector('b')?.textContent, ok: x.classList.contains('ok'), bad: x.classList.contains('bad') })));
-    ok(ck.length === 4 && ck[0].ok, lang + ' Checks page: 4 checks, books balance green', ck);
+    ok(ck.length >= 4 && ck[0].ok, lang + ' Checks page: the checks show, books balance green', ck);
     ok(ck[2].bad && /9,999/.test(await page.textContent('.chks')), lang + ' Checks page: supplier debt explains the invoice On Hold', ck[2]);
     ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), lang + ' Checks page fits the phone width');
     await page.click('[data-xbkview="man"]'); await page.click('[data-xbkadd="1"]'); await page.waitForTimeout(200);

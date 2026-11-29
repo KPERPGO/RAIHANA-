@@ -214,7 +214,8 @@ input,select{min-height:44px}
 /* Home: quick buttons for the most common jobs */
 .quickacts{display:flex;flex-wrap:wrap;gap:8px;order:-1}.quickacts button{min-height:44px;padding:0 16px;border-radius:999px;font-weight:600}
 .repidx{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}.repidx h3{margin:4px 2px 6px;font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}.repidx .row{min-height:44px}html[dir=rtl] .repidx .end{transform:scaleX(-1)}
-@media (min-width:1000px){.wrap,header.top .in{max-width:1000px}.sheet .panel{max-width:900px}}
+/* wide screens: pages use the whole width beside the screen list (very wide screens stop at 1600px so lines stay readable); the top bar spans edge to edge */
+@media (min-width:1000px){.wrap{max-width:1600px}header.top .in,#staffBar .in2{max-width:none}.sheet .panel{max-width:900px}}
 #printArea{display:none}
 .tabsale{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}.tabsale::-webkit-scrollbar{display:none}
 .tabsale button{flex:0 0 auto;display:grid;gap:2px;text-align:start;min-width:120px;padding:8px 14px;border-radius:12px;background:var(--surface)}
@@ -242,7 +243,7 @@ html[dir=rtl] .posswitch button{direction:rtl}
 .posswitch button .num{font-size:12.5px;font-weight:600}
 .posswitch button[aria-selected="true"]{background:linear-gradient(120deg,var(--accent),var(--accent2));color:var(--accent-ink)}
 @media (max-width:760px){.pos[data-pane="in"] .posbill,.pos[data-pane="bill"] .posin{display:none}}
-@media (min-width:761px){body.on-sell .wrap{max-width:1500px}
+@media (min-width:761px){body.on-sell .wrap{max-width:none}
   .posswitch{display:none}
   .pos{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);grid-template-areas:"bill in"}
   html[dir=rtl] .pos{grid-template-areas:"in bill"}
@@ -258,6 +259,10 @@ html[dir=rtl] .posswitch button{direction:rtl}
 .quick button .qs{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.quick button .num{font-size:clamp(12px,3.2cqi,14px);color:var(--fg);font-weight:600}
 .quick button.pin{box-shadow:inset 0 -3px 0 var(--accent)}.quick button.out{opacity:.55;box-shadow:inset 0 -3px 0 var(--bad)}
 .quick button .pill{align-self:flex-start}
+/* ⚡ fast-moving item (sold on 10+ of the last 30 days) */
+.quick button{position:relative}.quick button.fast{box-shadow:inset 0 -3px 0 var(--accent2),inset 0 0 0 1px color-mix(in srgb,var(--accent2) 45%,transparent)}.quick button.pin.fast{box-shadow:inset 0 -3px 0 var(--accent),inset 0 0 0 1px color-mix(in srgb,var(--accent2) 45%,transparent)}.quick button.out.fast{box-shadow:inset 0 -3px 0 var(--bad)}.quick button .qf{position:absolute;top:3px;inset-inline-end:4px;font-style:normal;font-size:11px;line-height:1}.quick button.fast b{padding-inline-end:11px}
+/* phones hide the small line, except when it names the unit one tap sells (strip, tablet) */
+@media (max-width:760px){.quick button .qs.qu{display:block;font-size:9.5px;line-height:1.1}}
 .quick button.ph{position:relative;padding:0;justify-content:flex-end}.quick button .qph{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .quick button.ph b,.quick button.ph .num,.quick button.ph .pill{position:relative;margin:0 6px;padding:0 4px;border-radius:4px;background:color-mix(in srgb,var(--surface) 85%,transparent);align-self:flex-start}.quick button.ph .num{margin-bottom:6px}.quick button.ph .qs{display:none}
 /* phone: smaller squares, 5 across, name and price only */
@@ -299,6 +304,9 @@ header.top .in{display:flex;align-items:center;justify-content:space-between;gap
 #saveDot{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 56px);z-index:40;font-size:12.5px;font-weight:600;padding:4px 12px;border-radius:999px;background:var(--surface);color:var(--muted);border:1px solid var(--line);box-shadow:0 4px 14px rgba(16,36,61,.14);white-space:nowrap;max-width:calc(100vw - 32px);overflow:hidden;text-overflow:ellipsis;pointer-events:none}#saveDot.good{background:var(--good-bg);color:var(--good)}#saveDot.bad{background:var(--bad-bg);color:var(--bad);cursor:pointer;pointer-events:auto}#saveDot.wait{background:var(--warn-bg);color:var(--warn)}
 .netdot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--good);box-shadow:0 0 0 3px var(--good-bg)}.netdot.off{background:var(--muted);box-shadow:0 0 0 3px var(--sunk)}
 header.top .actions{display:flex;gap:6px;flex-wrap:nowrap;flex:none}
+#fsBtn{width:40px;padding:0;justify-content:center}#fsBtn svg{width:18px;height:18px}
+/* phones: no room in the top bar, so full screen is in Settings > Screen (and turns on by itself in the installed app) */
+@media (max-width:560px){#fsBtn{display:none!important}}
 .hbtn{min-height:40px!important;height:40px;padding:0 12px;border-radius:10px;font-size:14px;font-weight:600;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line)}
 .hbtn.primary{background:var(--accent2);border-color:var(--accent2);color:#fff}
 .row .s.bad{color:var(--bad)}
@@ -361,6 +369,7 @@ window.BOOT = (function(){
   <div class="actions">
     <button id="scanBtn" class="hbtn primary" type="button" hidden>Scan invoice</button>
     <button id="addBtn" class="hbtn" type="button">+ Invoice</button>
+    <button id="fsBtn" class="hbtn" type="button" hidden aria-label="Full screen" title="Full screen" data-xfs="1"></button>
     <button id="langBtn" class="hbtn" type="button" aria-label="Switch language">عربي</button>
   </div>
   <input type="file" id="photoIn" accept="image/jpeg,image/png,image/webp" hidden>
@@ -379,9 +388,9 @@ open(os.path.join(dist, "erp-artifact.html"), "w", encoding="utf-8").write(base)
 
 head = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#1557b0"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1557b0"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
-<style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+<style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);background:linear-gradient(#1557b0 0 50%,#fff 50% 100%)}@media (prefers-color-scheme:dark){:root{background:linear-gradient(#1557b0 0 50%,#121e2d 50% 100%)}}body{margin:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
 </head><body>
 """
 open(os.path.join(dist, "app", "index.html"), "w", encoding="utf-8").write(head + base + "\n</body></html>")

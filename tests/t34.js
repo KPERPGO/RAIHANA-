@@ -126,6 +126,7 @@ const SHOTS = process.env.SHOTS; // folder for screenshots, when set
       await sale('Zinc', addDays(ws, -3), 0);
       for (let k = 0; k < 6; k++) await sale('Cetal', today(), k);          // this week: Cetal sells a lot, but the buttons wait for next week
       await write('products/' + id('Omega'), {id:id('Omega'), sellBox:5000, quick:true});
+      await write('meta/erp', {...E.cfg, quickEvery:'week'}); // this block checks the weekly best sellers (t-fast.js checks the fast-moving default)
       S.cart = []; render(); });
     await p.waitForTimeout(200);
     let names = await q();

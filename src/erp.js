@@ -34,7 +34,7 @@ const saveCart = () => { lsSet("erp.tabs", S.tabs); lsSet("erp.tabAt", S.tabAt);
 /* ---- catalogue: one product per name + dose + form + pack, built from every invoice line, plus your own settings ---- */
 /* catalog and stock use are worked out once per screen draw and reused (cleared on every draw, data change and save) */
 // worked-out values kept for one screen drawing; cleared whenever data changes or the screen is drawn again
-const MEMO = {}; const clearMemo = () => { MEMO.cat = MEMO.used = MEMO.use = MEMO.disc = null; };
+const MEMO = {}; const clearMemo = () => { MEMO.cat = MEMO.used = MEMO.use = MEMO.disc = MEMO.usual = null; };
 function catalog(){ return MEMO.cat || (MEMO.cat = buildCatalog()); }
 function buildCatalog(){
   const map = new Map();
@@ -401,20 +401,31 @@ function salesStats(k){
   return {from, to, count:ss.length, total, cash:ss.reduce((a,s) => a + payOf(s).cash, 0) - cashRef, card:ss.reduce((a,s) => a + payOf(s).card, 0) - cardRef, debt:ss.reduce((a,s) => a + payOf(s).debt, 0) - (refunds - cashRef - cardRef), refunds, via:viaTotals(ss, rets), disc:ss.reduce((a,s) => a + n0(s.discount), 0), profit:total - cost, avg: ss.length ? total / ss.length : 0, top:Object.values(items).sort((a,b) => b.total - a.total).slice(0,5), hours, days, voided:E.sales.filter(s => s.voided && inPeriod(s, k)).length,
     byStaff:Object.values(ss.reduce((m, s) => { const id = s.staffId || "-", x = m[id] || (m[id] = {id, name:s.staffName || "No login", count:0, total:0}); x.count++; x.total += n0(s.total); return m; }, {})).sort((a,b) => b.total - a.total)};
 }
-/* quick buttons on Sell: the owner's pinned items come first and always keep their place. The other places go to the
-   best sellers (how many receipts an item was on), worked out once per period (by default the week, from Saturday) from the
-   sales before it, so the buttons stay put while staff learn them. Out-of-stock best sellers are skipped. */
+/* quick buttons on Sell: the owner's pinned items come first and always keep their place. The other places go to:
+   - "fast" (the default): the fast-moving items, the ones sold on the most days of the 30 days before today (the same days count as
+     the Stock screen's Fast-moving chip; ⚡ marks those sold on 10 days or more). Worked out once a day, so the buttons stay put all day.
+   - week, day or month: the best sellers (how many receipts an item was on) in the period before it (week from Saturday).
+   Out-of-stock items are skipped. One tap adds the unit the item is usually sold in (box, strip or tablet), at that unit's set price. */
 const QUICK_N = () => [8, 12, 16].includes(E.cfg.quickN) ? E.cfg.quickN : 12;
-const QUICK_EVERY = () => ["day", "week", "month", "pinned"].includes(E.cfg.quickEvery) ? E.cfg.quickEvery : "week";
+const QUICK_EVERY = () => ["fast", "day", "week", "month", "pinned"].includes(E.cfg.quickEvery) ? E.cfg.quickEvery : "fast";
 function quickItems(cat, used){
-  const every = QUICK_EVERY(), start = every === "day" ? today() : every === "month" ? today().slice(0, 8) + "01" : periodRange("week")[0];
+  const every = QUICK_EVERY(), start = every === "day" || every === "fast" ? today() : every === "month" ? today().slice(0, 8) + "01" : periodRange("week")[0];
   const pinned = cat.filter(p => p.m?.quick).sort((a, b) => pname(a).localeCompare(pname(b)));
-  const rank = (from, to) => { const score = {}; E.sales.filter(s => !s.voided && s.date >= from && s.date < to).forEach(s => new Set((s.lines || []).map(l => l.pid)).forEach(pid => score[pid] = (score[pid] || 0) + 1)); return score; };
+  // per item: receipts it was on and the different days it sold, in [from, to)
+  const rank = (from, to) => { const score = {}; E.sales.filter(s => !s.voided && s.date >= from && s.date < to).forEach(s => new Set((s.lines || []).map(l => l.pid)).forEach(pid => { const x = score[pid] || (score[pid] = {n:0, days:new Set()}); x.n++; x.days.add(s.date); })); return score; };
   let score = {};
-  if (every !== "pinned"){ score = rank(addDays(start, every === "month" ? -30 : -7), start);
+  if (every !== "pinned"){ score = rank(addDays(start, every === "fast" || every === "month" ? -30 : -7), start);
     if (!Object.keys(score).length) score = rank(addDays(start, -30), addDays(today(), 1)); } // a new pharmacy: use what has been sold so far
-  const top = cat.filter(p => !p.m?.quick && score[p.id] && stockOf(p, used).good > 0).sort((a, b) => score[b.id] - score[a.id] || pname(a).localeCompare(pname(b)));
-  return [...pinned, ...top].slice(0, QUICK_N()).map(p => ({p, s:stockOf(p, used)}));
+  const key = x => every === "fast" ? x.days.size * 1e6 + x.n : x.n;
+  const top = cat.filter(p => !p.m?.quick && score[p.id] && stockOf(p, used).good > 0).sort((a, b) => key(score[b.id]) - key(score[a.id]) || pname(a).localeCompare(pname(b)));
+  return [...pinned, ...top].slice(0, QUICK_N()).map(p => ({p, s:stockOf(p, used), fast: (score[p.id]?.days.size || 0) >= FAST_DAYS, mode: usualMode(p)}));
+}
+// the unit an item is usually sold in, from its receipts of the last 30 days (box when it has no sales, or that unit has no price)
+function usualMode(p){
+  const m = MEMO.usual || (MEMO.usual = (() => { const from = addDays(today(), -29), c = {};
+    for (const s of E.sales){ if (s.voided || !s.date || s.date < from) continue; for (const ln of s.lines || []){ const x = c[ln.pid] || (c[ln.pid] = {}); x[ln.mode || "box"] = (x[ln.mode || "box"] || 0) + 1; } }
+    return Object.fromEntries(Object.entries(c).map(([pid, x]) => [pid, Object.keys(x).sort((a, b) => x[b] - x[a] || (a === "box" ? -1 : b === "box" ? 1 : 0))[0]])); })());
+  const k = m[p.id]; return k && k !== "box" && unitModes(p).includes(k) && isNum(lvlPrice(p, k)) ? k : "box";
 }
 function sellDash(){
   const k = S.sellPeriod, st = salesStats(k), f = v => Math.round(v).toLocaleString("en-US");
@@ -474,7 +485,7 @@ function sellView(){
     <div style="display:flex;gap:8px"><span class="scanbox">${SCAN_ICON}<input id="sellQ" type="search" autocomplete="off" enterkeyhint="search" aria-label="Scan barcode or type a name" value="${esc(S.sellQ)}"></span>${window.BarcodeDetector && window.ERP_MODE === "device" ? `<button type="button" data-xcam="1" aria-label="Scan with camera">📷</button>` : ""}</div>
     <p class="note kbdhint">Keys: F2 search · ↑ ↓ results · F4 unit · + − quantity · F9 save · F10 print <button type="button" class="linkbtn" data-xkeys="1">All keys</button></p>
     ${q ? `<div class="list">${hits.length ? hits.map(p => { const s = stockOf(p, used); return `<button type="button" class="row" data-xadd="${esc(p.id)}"><span class="main"><span class="t">${esc(pname(p))}</span><span class="s">${esc(p.form || "")}${p.fridge ? " · براد" : ""} · ${esc(qtyText(p, s.good))} in stock${s.next ? ` · exp ${esc(s.next.expiry)}` : ""}</span></span><span class="end num">${p.sellBox ? iqd(p.sellBox) : `<span class="pill warn">No price</span>`}</span></button>`; }).join("") : `<div class="empty">No item matches. Items appear here once they are on a purchase invoice, or add one under Stock.</div>`}</div>` : ""}
-    ${!q && quick.length ? `<div class="quick" role="group" aria-label="Quick buttons">${quick.map(({p, s}) => `<button type="button" data-xadd="${esc(p.id)}" class="${[s.good <= 0 ? "out" : "", p.m?.quick ? "pin" : "", p.m?.photo ? "ph" : ""].join(" ").trim()}" title="${esc(pname(p))}">${p.m?.photo ? `<img class="qph" src="${esc(p.m.photo)}" alt="">` : ""}<b>${esc(p.name)}</b><span class="qs">${esc(p.strength ? p.strength.slice(0, 28) : p.form || "")}</span>${s.good <= 0 ? `<span class="pill bad">Out</span>` : p.sellBox ? `<span class="num">${f0(p.sellBox)}</span>` : `<span class="qs">No price</span>`}</button>`).join("")}</div>` : !q ? `<p class="note">Quick buttons appear here for the items you sell most. You can also pin an item: open it under Stock and tick "Quick button on Sell".</p>` : ""}
+    ${!q && quick.length ? `<div class="quick" role="group" aria-label="Quick buttons">${quick.map(({p, s, fast, mode}) => { const pr = lvlPrice(p, mode); return `<button type="button" data-xadd="${esc(p.id)}" data-xaddmode="${mode}" class="${[s.good <= 0 ? "out" : "", p.m?.quick ? "pin" : "", fast ? "fast" : "", p.m?.photo ? "ph" : ""].join(" ").trim()}" title="${esc(pname(p) + (mode !== "box" ? " · " + unitName(p, mode) : ""))}">${p.m?.photo ? `<img class="qph" src="${esc(p.m.photo)}" alt="">` : ""}${fast ? `<i class="qf" aria-label="Fast-moving">⚡</i>` : ""}<b>${esc(p.name)}</b><span class="qs${mode !== "box" ? " qu" : ""}">${esc(mode !== "box" ? unitW(unitName(p, mode)) : p.strength ? p.strength.slice(0, 28) : p.form || "")}</span>${s.good <= 0 ? `<span class="pill bad">Out</span>` : pr ? `<span class="num">${f0(pr)}</span>` : `<span class="qs">No price</span>`}</button>`; }).join("")}</div>` : !q ? `<p class="note">Quick buttons appear here for the items you sell most. You can also pin an item: open it under Stock and tick "Quick button on Sell".</p>` : ""}
     ${lines.length ? payForm(sub, total, pay) : ""}
   </section>`;
   const bill = `<section class="sec posbill" aria-label="Invoice"><div class="sechead"><h2>${esc(tabName(actTab()))}</h2><div class="actions">${lines.length ? `<button type="button" data-xclear="1">Clear</button>` : ""}${S.tabs.length > 1 ? `<button type="button" class="danger" data-xclosetab="1">Close</button>` : ""}</div></div>
@@ -671,8 +682,8 @@ function quickSettings(){
   const pins = catalog().filter(p => p.m?.quick).sort((a, b) => pname(a).localeCompare(pname(b)));
   return `<div class="sum" style="gap:10px"><b>Quick buttons on Sell</b>
     <div class="grid2"><label>How many buttons<select id="sQuickN">${[8, 12, 16].map(n => `<option value="${n}" ${QUICK_N() === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
-    <label>Change the best sellers<select id="sQuickEvery">${[["week", "Every week (Saturday)"], ["day", "Every day"], ["month", "Every month"], ["pinned", "Never: only my pinned items"]].map(([v, l]) => `<option value="${v}" ${QUICK_EVERY() === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
-    <p class="note">Pinned items always come first and stay in the same place every day. To pin or unpin an item, open it under Stock and tick "Quick button on Sell". The other buttons go to the items on the most receipts, and stay put until the next change.</p>
+    <label>Which items get the buttons<select id="sQuickEvery">${[["fast", "Fast-moving items (updated every day)"], ["week", "Best sellers, every week (Saturday)"], ["day", "Best sellers, every day"], ["month", "Best sellers, every month"], ["pinned", "Never: only my pinned items"]].map(([v, l]) => `<option value="${v}" ${QUICK_EVERY() === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
+    <p class="note">Pinned items always come first and stay in the same place every day. To pin or unpin an item, open it under Stock and tick "Quick button on Sell". The other buttons go to the fast-moving items (sold on the most days in the last 30 days, ⚡ = 10 days or more) or to the items on the most receipts, and stay put until the next change. One tap adds the unit the item is usually sold in (box, strip or tablet) at its set price.</p>
     <label>Search results on Sell<select id="sSearchSort"><option value="az" ${SEARCH_SORT() === "az" ? "selected" : ""}>A to Z</option><option value="fast" ${SEARCH_SORT() === "fast" ? "selected" : ""}>Fastest selling first (last 30 days)</option></select></label>
     ${pins.length ? `<p class="note"><span>Pinned now:</span> <span data-keep>${pins.map(p => esc(pname(p))).join(" · ")}</span></p>` : `<p class="note">No pinned items yet.</p>`}</div>`;
 }
@@ -691,6 +702,7 @@ function settingsView(){
         <p class="note">Each item's safe level = what it sells per day (average of the last 90 days) × (delivery days + safety days). Below that it goes on the shortage list, and it leaves the list once enough stock comes in.</p></fieldset>
       <label>Discount staff may give without your PIN (% of the receipt)<input id="sDisc" class="num" inputmode="decimal" value="${esc(n0(E.cfg.staffDiscPct))}"></label>
       <p class="note">Staff also need your PIN to sell below the set price, cancel a sale or payment or expense, write off or add stock, and save a stocktake. Nobody can sell more than the stock shows; only the owner can, with the owner PIN.</p>${alertSettings()}${quickSettings()}${botSettings()}<button type="submit">Save settings</button></form></section>
+  ${fsSettings()}
   <section class="sec"><h2>Where your data is</h2><div class="sum">
     ${window.ERP_MODE === "claude" ? `<p>You are using the claude.ai version. Data is saved online in your Claude account and shared on every device where you open this link. It needs internet. Photo scan works here.</p>` :
     `<p>Installed app. Data is saved on this device first, so it works with no internet.</p>
@@ -1534,11 +1546,13 @@ function ownerOK(why, o = {}){ // o.always: ask the PIN even when the owner is t
 const NEED_OWNER = "Not saved: this needs the owner's approval.";
 
 /* ---------- actions ---------- */
-function addToCart(pid, keep){
+// mode: the unit to add (a quick button passes the item's usual unit); a unit the item does not have falls back to box
+function addToCart(pid, keep, mode = "box"){
   const p = catalog().find(x => x.id === pid); if (!p) return;
-  if (!keep && !S.cart.some(c => c.pid === pid)){ const alt = soonerSame(p); if (alt && !S.cart.some(c => c.pid === alt.q.id)){ soonerSheet(p, alt); return; } }
-  const ex = S.cart.find(c => c.pid === pid && c.mode === "box");
-  if (ex) ex.qty = n0(ex.qty) + 1; else S.cart.push({pid, mode:"box", qty:1, price:p.sellBox});
+  if (!unitModes(p).includes(mode)) mode = "box";
+  if (!keep && !S.cart.some(c => c.pid === pid)){ const alt = soonerSame(p); if (alt && !S.cart.some(c => c.pid === alt.q.id)){ S.soonerMode = mode; soonerSheet(p, alt); return; } }
+  const ex = S.cart.find(c => c.pid === pid && c.mode === mode);
+  if (ex) ex.qty = n0(ex.qty) + 1; else S.cart.push({pid, mode, qty:1, price:lvlPrice(p, mode)});
   S.sellQ = ""; saveCart(); render(); setTimeout(() => $("#sellQ")?.focus(), 0);
 }
 // one receipt number per bill: it is given the first time Save is pressed and kept with the bill until the sale is saved.
@@ -1745,7 +1759,7 @@ function handleCode(code){
 
 document.addEventListener("click", ev => {
   const t = ev.target.closest("button"); if (!t) return; const d = t.dataset;
-  if (d.xadd){ addToCart(d.xadd); return; }
+  if (d.xadd){ addToCart(d.xadd, false, d.xaddmode); return; }
   if (d.xtab !== undefined){ S.tabAt = +d.xtab; saveCart(); render(); return; }
   if (d.xnewtab){ newTab(); render(); setTimeout(() => $("#sellQ")?.focus(), 0); return; }
   if (d.xclosetab){ if (S.cart.length && t.dataset.sure !== "1"){ t.dataset.sure = "1"; t.textContent = "Tap again to close"; return; } closeTab(S.tabAt); render(); return; }
@@ -2711,7 +2725,7 @@ function soonerSheet(p, {q, n}){
   if (S.lang === "ar") translate($("#sheet"));
 }
 document.addEventListener("click", ev => { const t = ev.target.closest("button"); if (!t) return; const d = t.dataset;
-  if (d.xsooner){ closeSheet(); addToCart(d.xsooner, true); return; }
+  if (d.xsooner){ closeSheet(); addToCart(d.xsooner, true, S.soonerMode); return; }
   if (d.xstartok){ closeSheet(); return; }
   if (d.xstartlist){ if (!startSheet()) toast("Nothing to sell first or to order."); return; }
   if (d.xnotify){ Notification.requestPermission().then(r => { toast(r === "granted" ? "Phone notifications are on." : "Phone notifications are off. You can allow them in the phone's settings."); t.closest(".sum")?.remove(); if (r === "granted"){ lsSet("erp.noteDay", ""); dailyPhoneNote(); pushJoin(true); } }).catch(() => {}); return; }
@@ -2925,3 +2939,37 @@ Object.assign(AR, {...{"Supplier's invoice":"فاتورة المذخر","Attach 
   "The lines don't add up to the printed total. It will be saved as \"Validation Required\" until it is fixed.":"مجموع الأسطر لا يساوي المجموع المطبوع. ستُحفظ بحالة \"تحتاج تحقق\" حتى تُصحَّح.",
   "Things to check":"أشياء للمراجعة","No PDF or photo attached.":"لا يوجد PDF أو صورة مرفقة.","Confirm and save":"تأكيد وحفظ","Confirm and add to stock":"تأكيد وإضافة إلى المخزون","Back to edit":"رجوع للتعديل","New supplier":"مذخر جديد"}, ...AR});
 AR_RX.push([/^(\d+) files attached\.$/, "تم إرفاق $1 ملفات."], [/^Page (\d+)$/, "صفحة $1"], [/^Supplier's invoice \((\d+)\)$/, "فاتورة المذخر ($1)"], [/^It is bonus for line (\d+)$/, "إنه بونص للسطر $1"]);
+
+/* FULL SCREEN. The button at the top (⛶) fills the whole screen and hides the browser bars, on a computer, Android and iPad.
+   iPhone has no full screen for web pages: added to the Home Screen, the app already opens full screen with nothing around it, so the button stays hidden there.
+   "Open full screen on this device" (Settings, kept on this device only) goes full screen on the first tap after the app opens; it starts on in the installed app. */
+const FS = {
+  el: () => document.fullscreenElement || document.webkitFullscreenElement || null,
+  can: () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled),
+  // already opened full screen by the system (installed with no browser bars and no status bar)
+  sys: () => matchMedia("(display-mode: fullscreen)").matches && !FS.el(),
+  installed: () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
+  auto: () => lsGet("erp.fsAuto", FS.installed()),
+  on(){ const d = document.documentElement, f = d.requestFullscreen || d.webkitRequestFullscreen; if (!f || FS.el()) return;
+    try { const p = f.call(d, {navigationUI:"hide"}); if (p && p.catch) p.catch(() => {}); } catch {} },
+  off(){ const f = document.exitFullscreen || document.webkitExitFullscreen; if (!f || !FS.el()) return; try { const p = f.call(document); if (p && p.catch) p.catch(() => {}); } catch {} },
+  icon: on => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${on
+    ? '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>' : '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'}</svg>`,
+  sync(){ const b = $("#fsBtn"); if (!b) return; const on = !!FS.el(), w = on ? "Exit full screen" : "Full screen", l = S.lang === "ar" ? (AR[w] || w) : w;
+    b.hidden = !FS.can() || FS.sys(); b.innerHTML = FS.icon(on); b.setAttribute("aria-pressed", on); b.setAttribute("aria-label", l); b.title = l; }
+};
+["fullscreenchange", "webkitfullscreenchange"].forEach(e => document.addEventListener(e, () => FS.sync()));
+document.addEventListener("click", ev => { if (ev.target.closest("#fsBtn")){ FS.el() ? FS.off() : FS.on(); return; } if (ev.target.closest("[data-xfsnow]")){ FS.on(); return; }
+  const c = ev.target.closest("#sFsAuto"); if (c){ lsSet("erp.fsAuto", c.checked); if (c.checked) FS.on(); } });
+// the first tap or key after the app opens (browsers allow full screen only right after a tap); tried once, so leaving full screen is respected
+{ let tried = false; const first = () => { if (tried) return; tried = true; document.removeEventListener("click", first, true); document.removeEventListener("keydown", first, true); if (FS.auto() && FS.can() && !FS.sys()) FS.on(); };
+  document.addEventListener("click", first, true); document.addEventListener("keydown", first, true); }
+FS.sync();
+const fsSettings = () => FS.can() ? `<section class="sec"><h2>Screen</h2><div class="sum" style="gap:8px">
+  <label class="check"><input type="checkbox" id="sFsAuto" ${FS.auto() ? "checked" : ""}> Open full screen on this device</label>
+  <p class="note">The app fills the whole screen and hides the browser bars after the first tap. The ⛶ button at the top turns full screen on or off at any time. This setting is kept on this device only.</p>
+  <button type="button" data-xfsnow="1" style="justify-self:start">Full screen now</button></div></section>` : "";
+Object.assign(AR, {"Full screen":"ملء الشاشة","Exit full screen":"الخروج من ملء الشاشة","Screen":"الشاشة","Full screen now":"ملء الشاشة الآن","Open full screen on this device":"فتح التطبيق بملء الشاشة على هذا الجهاز",
+  "The app fills the whole screen and hides the browser bars after the first tap. The ⛶ button at the top turns full screen on or off at any time. This setting is kept on this device only.":"يملأ التطبيق الشاشة كلها ويخفي أشرطة المتصفح بعد أول لمسة. زر ⛶ في الأعلى يشغّل ملء الشاشة أو يوقفه في أي وقت. هذا الإعداد محفوظ على هذا الجهاز فقط."});
+Object.assign(AR, {"Which items get the buttons":"أي المواد تأخذ الأزرار","Fast-moving items (updated every day)":"المواد سريعة البيع (تتحدث كل يوم)","Best sellers, every week (Saturday)":"الأكثر مبيعاً، كل أسبوع (السبت)","Best sellers, every day":"الأكثر مبيعاً، كل يوم","Best sellers, every month":"الأكثر مبيعاً، كل شهر",
+  "Pinned items always come first and stay in the same place every day. To pin or unpin an item, open it under Stock and tick \"Quick button on Sell\". The other buttons go to the fast-moving items (sold on the most days in the last 30 days, ⚡ = 10 days or more) or to the items on the most receipts, and stay put until the next change. One tap adds the unit the item is usually sold in (box, strip or tablet) at its set price.":"المواد المثبتة تأتي أولاً وتبقى في نفس المكان كل يوم. لتثبيت مادة أو إلغاء تثبيتها افتحها من المخزون وعلّم \"زر سريع في البيع\". بقية الأزرار تذهب للمواد سريعة البيع (بيعت في أكثر الأيام خلال آخر 30 يوماً، ⚡ = 10 أيام أو أكثر) أو للمواد الموجودة في أكثر الوصولات، وتبقى ثابتة حتى التغيير التالي. لمسة واحدة تضيف الوحدة التي تُباع بها المادة عادةً (علبة أو شريط أو حبة) بسعرها المحدد."});

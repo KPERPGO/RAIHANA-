@@ -2470,12 +2470,51 @@ function bkManual(){ const mine = E.journal.filter(j => !j.voided && j.kind !== 
   return `<p class="note">Use a manual entry only for opening balances (cash in the box, stock value, owner capital) and corrections. Everything else is worked out from your records.</p>
     <button type="button" class="primary" data-xbkadd="1">+ Manual entry</button>
     <div class="list" style="margin-top:10px">${mine.length ? mine.map(j => `<div class="row" style="cursor:default"><span class="main"><span class="t">${esc(j.date)} · ${esc(j.desc || "")}</span><span class="s">${(j.lines || []).map(l => esc(l.acct) + (l.dr ? " Dr " : " Cr ") + Math.round(l.dr || l.cr).toLocaleString("en-US")).join(" · ")}</span></span><button type="button" data-xbkvoid="${esc(j.id)}">Cancel</button></div>`).join("") : `<div class="empty">No manual entries yet.</div>`}</div>`; }
-function bkLock(en){ const lk = E.cfg.lockTo, diff = bkLockDiff(en);
-  return `<p class="note">Locking a period stops manual entries on or before that date, and the app remembers the balances at that moment. If an older record changes later, it is listed here.</p>
-    <div class="sum" style="gap:10px"><div class="r"><span>Locked up to</span><span class="num">${lk ? esc(lk) : "not locked"}</span></div>
-    ${diff.length ? `<div class="banner bad" style="border:0"><b>Records in the locked period changed:</b> ${diff.map(d => esc(ACCT[d.c].name) + " " + Math.round(d.was).toLocaleString("en-US") + " to " + Math.round(d.now).toLocaleString("en-US")).join(" · ")}</div>` : lk ? `<p class="note">Nothing in the locked period has changed.</p>` : ""}
-    <label>Lock everything up to<input id="bkLockDate" type="date" value="${esc(lk || "")}" max="${today()}"></label>
-    <div class="actions"><button type="button" class="primary" data-xbklock="1">Lock this period</button>${lk ? `<button type="button" data-xbkunlock="1">Remove the lock</button>` : ""}</div><p class="err" id="bkErr"></p></div>`; }
+/* ---- month close (owner, 29 Nov 2026: close every month). Closing saves a frozen copy of the month (every account's
+   balance and a check number over every entry) and blocks any new, changed or cancelled record dated inside it, for
+   everyone. Mistakes found later are corrected with today's date. Reopening needs the owner PIN and a reason ---- */
+const monthEnd = m => { const [y, mo] = m.split("-").map(Number); return m + "-" + pad2(new Date(Date.UTC(y, mo, 0)).getUTCDate()); };
+const MONTHS_AR = ["كانون الثاني","شباط","آذار","نيسان","أيار","حزيران","تموز","آب","أيلول","تشرين الأول","تشرين الثاني","كانون الأول"];
+const monthName = m => { const [y, mo] = m.split("-").map(Number); return (S.lang === "ar" ? MONTHS_AR[mo - 1] : new Date(Date.UTC(y, mo - 1, 1)).toLocaleString("en-GB", {month:"long", timeZone:"UTC"})) + " " + y; };
+async function bkSeal(entries, to){ // check number: SHA-256 over every entry up to the date, in a fixed order
+  const txt = entries.filter(e => e.date <= to).map(e => [e.date, e.src, e.ref, e.lines.map(l => l.acct + ":" + Math.round(l.dr) + ":" + Math.round(l.cr)).join(",")].join("|")).sort().join("\n");
+  try { const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(txt)); return [...new Uint8Array(h)].slice(0, 8).map(x => x.toString(16).padStart(2, "0")).join(""); }
+  catch(e){ let h = 5381; for (let i = 0; i < txt.length; i++) h = (h * 33 + txt.charCodeAt(i)) >>> 0; return "d" + h.toString(16); } }
+const closedList = () => (E.cfg.closed || []).filter(c => !c.reopenedAt);
+function closableMonths(){ const lk = E.cfg.lockTo || "", first = [...E.sales, ...S.invoices, ...E.expenses].map(x => x.date || "").filter(Boolean).sort()[0] || today(), out = [];
+  for (let m = first.slice(0, 7); m < today().slice(0, 7); ){ if (monthEnd(m) > lk) out.push(m); const [y, mo] = m.split("-").map(Number); m = mo === 12 ? (y + 1) + "-01" : y + "-" + pad2(mo + 1); }
+  return out; }
+function bkLock(en){ const lk = E.cfg.lockTo, diff = bkLockDiff(en), list = closedList(), can = closableMonths(), last = list[list.length - 1];
+  return `<p class="note">Close each month when it ends. A closed month is frozen: nobody can add, change or cancel anything dated inside it. A mistake found later is corrected with today's date.</p>
+    <div class="sum" style="gap:10px"><div class="r"><span>Closed up to</span><span class="num">${lk ? esc(lk) : "nothing closed yet"}</span></div>
+    ${diff.length ? `<div class="banner bad" style="border:0"><b>Records in a closed month changed:</b> ${diff.map(d => esc(ACCT[d.c].name) + " " + Math.round(d.was).toLocaleString("en-US") + " to " + Math.round(d.now).toLocaleString("en-US")).join(" · ")}</div>` : lk ? `<p class="note">Nothing in the closed months has changed.</p>` : ""}
+    ${can.length ? `<ol class="note" style="margin:0;padding-inline-start:1.2em"><li>Do the last day close of the month.</li><li>Type the card, Qi, Zain Cash and bank statement balances on Checks.</li><li>Open Checks and fix anything red, or write below why it is red.</li></ol>
+    <div class="grid2"><label>Month<select id="bkCloseM">${can.map(m => `<option value="${m}">${esc(monthName(m))}</option>`).join("")}</select></label><label>Note (why anything is red)<input id="bkCloseNote"></label></div>
+    <div class="actions"><button type="button" class="primary" data-xbkclose="1">Close month (owner PIN)</button></div>` : `<p class="note">No finished month to close yet.</p>`}
+    <p class="err" id="bkErr"></p></div>
+    ${list.length ? `<div class="list" style="margin-top:10px">${[...list].reverse().map(c => `<div class="row" style="cursor:default"><span class="main"><span class="t">${esc(monthName(c.m))}</span><span class="s">${esc((c.at || "").slice(0, 10))}${c.by ? " · " + esc(whoName(c.by)) : ""} · check number <span class="num">${esc(c.seal || "")}</span>${c.note ? " · " + esc(c.note) : ""}</span></span>${c === last ? `<button type="button" data-xbkreopen="${esc(c.m)}">Reopen</button>` : ""}</div>`).join("")}</div>` : ""}
+    ${(E.cfg.closed || []).some(c => c.reopenedAt) ? `<details style="margin-top:8px"><summary class="note">Reopened months</summary><div class="list">${(E.cfg.closed || []).filter(c => c.reopenedAt).map(c => `<div class="row" style="cursor:default"><span class="main"><span class="t">${esc(monthName(c.m))}</span><span class="s">${esc(c.reopenedAt.slice(0, 10))}${c.reopenedBy ? " · " + esc(whoName(c.reopenedBy)) : ""} · ${esc(c.reason || "")}</span></span></div>`).join("")}</div></details>` : ""}`; }
+document.addEventListener("submit", async ev => { if (ev.target.id !== "bkReopenForm") return; ev.preventDefault(); if (!isOwner()) return;
+  const m = ev.target.dataset.m, reason = $("#bkReason").value.trim(); if (!reason) return; const c = closedList().find(x => x.m === m); if (!c) return;
+  const by = await ownerOK([`Reopen ${monthName(m)}: ${reason}`], {always:true}); if (!by) return;
+  const at = nowIso(), closed = (E.cfg.closed || []).map(x => x === c ? {...x, reopenedAt:at, reopenedBy:by, reason} : x), prev = closed.filter(x => !x.reopenedAt).pop();
+  let snap = null, seal = null; if (prev){ const en = bkEntries(), b = bkBal(en, null, prev.to); snap = Object.fromEntries(CHART.map(([k]) => [k, Math.round(bkNet(b, k))])); seal = await bkSeal(en, prev.to); }
+  try { await write("meta/erp", {...E.cfg, closed, lockTo:prev ? prev.to : null, lockSnap:snap, lockSeal:seal}); closeSheet(); toast("Month reopened."); render(); } catch(x){ $("#bkRErr").textContent = x.message; } });
+/* the block: every save of a money record dated inside a closed month is refused, whoever makes it. The record's date
+   is checked both before and after the change, so a record can't be moved out of (or into) a closed month either */
+const LOCK_DATE = {sales:"date", moves:"date", expenses:"date", custpays:"date", journal:"date", closes:"id", invoices:"date", payments:"date", credits:"date"};
+const INV_SAFE = ["status", "updatedAt", "approvedBy", "approvedAt", "note", "notes", "lastBy", "lastAt", "staffBy", "staffByName", "staffAt"]; // approving an old invoice moves no money
+function lockedRecord(coll, id){ const src = {sales:E.sales, moves:E.moves, expenses:E.expenses, custpays:E.custpays, journal:E.journal, closes:E.closes, invoices:S.invoices, payments:S.allPayments || S.payments, credits:S.allCredits || S.credits}[coll] || []; return src.find(x => x.id === id) || null; }
+function lockGuard(path, data, merge){ const lk = E.cfg.lockTo; if (!lk || typeof path !== "string") return;
+  const [coll, id] = path.split("/"), key = LOCK_DATE[coll]; if (!key || !id) return;
+  const old = lockedRecord(coll, id), was = key === "id" ? id : old?.date, will = key === "id" ? id : (data && data.date !== undefined ? data.date : was);
+  if (!((was && was <= lk) || (will && will <= lk))) return;
+  if (coll === "invoices" && merge && data && Object.keys(data).every(k => INV_SAFE.includes(k)) && data.status !== "On Hold" && old?.status !== "On Hold") return;
+  throw new Error(`Accounts are closed up to ${lk}. Nothing dated in a closed month can be added, changed or cancelled. Make the correction with today's date.`); }
+{ const w0 = write, m0 = writeMany;
+  write = async (path, data, merge) => { lockGuard(path, data, merge); return w0(path, data, merge); };
+  writeMany = async ops => { for (const o of ops) lockGuard(o.path, o.data, o.merge); return m0(ops); }; }
+function bkCheckReds(en){ const box = document.createElement("div"); box.innerHTML = bkChecks(en); return box.querySelectorAll(".chk.bad").length; }
 /* ---- Checks: the books against the real world. Each line is green when they agree, red with the gap when not ---- */
 function bkChecks(en){
   const b = bkBal(en, null, null), a = c => bkNet(b, c), rows = [];
@@ -2491,6 +2530,9 @@ function bkChecks(en){
   if (held) gaps.push("Invoices On Hold count in supplier debt but not in the books: " + Math.round(held).toLocaleString("en-US") + " IQD.");
   if (open) gaps.push("Supplier opening balances are not in the books until you add them as a manual entry (Cr 2000): " + Math.round(open).toLocaleString("en-US") + " IQD.");
   row("Supplier debt", a("2000"), sup, gaps.join(" ") || "A supplier payment or return may not be linked to an invoice of that supplier.");
+  if (E.cfg.lockTo && E.cfg.lockSeal){ const key = E.cfg.lockTo + "|" + en.length + "|" + Math.round(dt), sc = S.bk.sealChk;
+    if (sc && sc.key === key) rows.push(`<div class="chk ${sc.val === E.cfg.lockSeal ? "ok" : "bad"}"><div class="r"><b>Closed months unchanged (up to ${esc(E.cfg.lockTo)})</b><span class="pill ${sc.val === E.cfg.lockSeal ? "good" : "bad"}">${sc.val === E.cfg.lockSeal ? "Matches" : "Differs"}</span></div>${sc.val === E.cfg.lockSeal ? "" : `<p class="note">An entry inside a closed month is not the same as when the month was closed. This can come from another device that saved offline before the close. Open Close month to see which accounts changed.</p>`}</div>`);
+    else bkSeal(en, E.cfg.lockTo).then(val => { S.bk.sealChk = {key, val}; if (S.tab === "books" && S.bk.view === "chk") render(); }); }
   const last = E.closes.filter(c => !c.voided && isNum(c.counted)).sort((x, y) => x.id < y.id ? 1 : -1)[0];
   if (last){ const bc = bkNet(bkBal(en, null, last.id), "1000"), left = n0(last.counted) + E.journal.filter(j => j.kind === "move" && !j.voided && j.date === last.id && (j.atClose || (j.at || "") > (last.at || ""))).reduce((t, j) => t + cashOfMove(j), 0);
     row("Cash box (last day close, " + esc(last.id) + ")", bc, left, "If cash was taken out of the drawer before Move money existed, the books still count it. Add one manual entry for it: debit 3100 Owner drawings, credit 1000 Cash box."); }
@@ -2505,7 +2547,7 @@ function bkChecks(en){
 }
 function booksView(){
   if (!isOwner()) return `<div class="empty">Only the owner can see the accounts.</div>`;
-  const en = bkEntries(), v = S.bk.view, tabs = [["tb", "Trial balance"], ["pl", "Profit and loss"], ["bs", "Balance sheet"], ["jr", "Journal"], ["man", "Manual entries"], ["lock", "Lock period"], ["chk", "Checks"]];
+  const en = bkEntries(), v = S.bk.view, tabs = [["tb", "Trial balance"], ["pl", "Profit and loss"], ["bs", "Balance sheet"], ["jr", "Journal"], ["man", "Manual entries"], ["lock", "Close month"], ["chk", "Checks"]];
   const needFrom = v === "pl" || v === "jr", body = v === "tb" ? bkTB(en) : v === "pl" ? bkPL(en) : v === "bs" ? bkBS(en) : v === "jr" ? bkJournal(en) : v === "man" ? bkManual() : v === "chk" ? bkChecks(en) : bkLock(en);
   const diff = v === "lock" ? [] : bkLockDiff(en);
   return `<section class="sec"><h2>Accounts</h2>
@@ -2540,13 +2582,17 @@ document.addEventListener("click", async ev => { const t = ev.target.closest("bu
     if (E.cfg.lockTo && j.date <= E.cfg.lockTo){ toast("That period is locked."); return; }
     const by = await ownerOK([`Cancel manual entry: ${j.desc}`], {always:true}); if (!by) return;
     try { await write("journal/" + j.id, {voided:true, voidedBy:by, voidedAt:nowIso()}, true); toast("Entry cancelled."); render(); } catch(x){ toast(x.message); } return; }
-  if (d.xbklock){ if (!isOwner()) return; const date = $("#bkLockDate").value, err = m => { $("#bkErr").textContent = m; };
-    if (!date || date > today()) return err("Choose a date that is not in the future.");
-    const by = await ownerOK([`Lock the accounts up to ${date}`], {always:true}); if (!by) return;
-    const b = bkBal(bkEntries(), null, date), snap = Object.fromEntries(CHART.map(([c]) => [c, Math.round(bkNet(b, c))]));
-    try { await write("meta/erp", {...E.cfg, lockTo:date, lockSnap:snap, lockBy:by, lockAt:nowIso()}); toast("Period locked."); render(); } catch(x){ err(x.message); } return; }
-  if (d.xbkunlock){ if (!isOwner()) return; const by = await ownerOK(["Remove the accounts lock"], {always:true}); if (!by) return;
-    try { await write("meta/erp", {...E.cfg, lockTo:null, lockSnap:null}); toast("Lock removed."); render(); } catch(x){ toast(x.message); } return; }
+  if (d.xbkclose){ if (!isOwner()) return; const m = $("#bkCloseM").value, note = $("#bkCloseNote").value.trim(), err = x => { $("#bkErr").textContent = x; }; if (!m) return;
+    const to = monthEnd(m), en = bkEntries(); if (to >= today()) return err("That month has not ended yet.");
+    const reds = bkCheckReds(en); if (reds && !note) return err(reds + " checks are red on the Checks page. Fix them, or write why in the note.");
+    const by = await ownerOK([`Close ${monthName(m)}: nothing dated in it can be changed afterwards`], {always:true}); if (!by) return;
+    const b = bkBal(en, null, to), snap = Object.fromEntries(CHART.map(([c]) => [c, Math.round(bkNet(b, c))])), seal = await bkSeal(en, to);
+    // closing a later month closes every earlier open month too
+    const done = new Set(closedList().map(c => c.m)), add = closableMonths().filter(x => x <= m && !done.has(x)).map(x => ({m:x, to:monthEnd(x), at:nowIso(), by, note: x === m ? note : "Closed with " + m, seal: x === m ? seal : null, n:en.filter(e => e.date <= monthEnd(x)).length}));
+    try { await write("meta/erp", {...E.cfg, lockTo:to, lockSnap:snap, lockBy:by, lockAt:nowIso(), lockSeal:seal, closed:[...(E.cfg.closed || []), ...add]}); toast("Month closed."); render(); } catch(x){ err(x.message); } return; }
+  if (d.xbkreopen){ if (!isOwner()) return; const m = d.xbkreopen, c = closedList().find(x => x.m === m); if (!c) return;
+    openSheet("Reopen " + monthName(m), `<form id="bkReopenForm" data-m="${esc(m)}" style="display:grid;gap:10px"><p class="note">Reopening lets records dated in this month be changed again. It is logged. Close the month again when you are done.</p><label>Reason<input id="bkReason" required></label><p class="err" id="bkRErr"></p><button type="submit" class="primary">Reopen (owner PIN)</button></form>`);
+    if (S.lang === "ar") translate($("#sheet")); return; }
   if (d.xbkcsv){ if (!S.dl){ toast("Download isn't available here."); return; } const en = bkEntries(), q = v => '"' + String(v ?? "").replace(/"/g, '""') + '"', rows = [];
     if (d.xbkcsv === "jr"){ rows.push(["Date", "Entry", "Source", "Description", "Account code", "Account", "Debit", "Credit"]); for (const e of en) for (const l of e.lines) rows.push([e.date, e.ref, e.src, e.desc, l.acct, ACCT[l.acct]?.name, l.dr || "", l.cr || ""]); }
     else { const b = bkBal(en, null, S.bk.to); rows.push(["Code", "Account", "Debit", "Credit"]); for (const [c, n] of CHART) if (b[c]){ const net = b[c].dr - b[c].cr; rows.push([c, n, net > 0 ? net : "", net < 0 ? -net : ""]); } }
@@ -2603,6 +2649,11 @@ document.addEventListener("submit", async ev => { const f = ev.target; if (!f.cl
 Object.assign(AR, {"Save statement balance":"حفظ رصيد الكشف","Balance (IQD)":"الرصيد (دينار)","On date":"بتاريخ","If cash was taken out of the drawer before Move money existed, the books still count it. Add one manual entry for it: debit 3100 Owner drawings, credit 1000 Cash box.":"إذا سُحب نقد من الدرج قبل وجود نقل المال، فالدفاتر ما زالت تحسبه. أضف قيداً يدوياً واحداً: مدين 3100 مسحوبات المالك، دائن 1000 صندوق النقد.","Money arrived, a fee, or a refund that is not recorded yet. Use Move money on Cash box for money that arrived in the bank and for fees.":"مال وصل أو عمولة أو استرجاع لم يُسجل بعد. استخدم نقل المال في صندوق النقد للمال الواصل إلى المصرف وللعمولات."});
 AR_RX.push([/^(Card|Zain Cash|Qi card|Bank): balance on the statement$/, (m, a) => ({Card:"بطاقة", "Zain Cash":"زين كاش", "Qi card":"كي كارد", Bank:"المصرف"})[a] + ": الرصيد في الكشف"]);
 AR_RX.push([/^(Card|Zain Cash|Qi card|Bank) \(statement (\d{4}-\d\d-\d\d)\)$/, (m, a, d) => ({Card:"بطاقة", "Zain Cash":"زين كاش", "Qi card":"كي كارد", Bank:"المصرف"})[a] + " (كشف " + d + ")"]);
+Object.assign(AR, {"Close month":"إغلاق الشهر","Closed up to":"مغلق حتى","nothing closed yet":"لم يُغلق شيء بعد","Close each month when it ends. A closed month is frozen: nobody can add, change or cancel anything dated inside it. A mistake found later is corrected with today's date.":"أغلق كل شهر عند انتهائه. الشهر المغلق مجمّد: لا أحد يستطيع إضافة أو تعديل أو إلغاء أي شيء بتاريخه. الخطأ الذي يُكتشف لاحقاً يُصحح بتاريخ اليوم.","Records in a closed month changed:":"تغيرت سجلات في شهر مغلق:","Nothing in the closed months has changed.":"لم يتغير شيء في الأشهر المغلقة.","Do the last day close of the month.":"قم بآخر إغلاق يومي للشهر.","Type the card, Qi, Zain Cash and bank statement balances on Checks.":"اكتب أرصدة كشوف البطاقة وكي وزين كاش والمصرف في صفحة التدقيق.","Open Checks and fix anything red, or write below why it is red.":"افتح التدقيق وأصلح كل ما هو أحمر، أو اكتب في الأسفل سبب ذلك.","Month":"الشهر","Note (why anything is red)":"ملاحظة (سبب أي أحمر)","Close month (owner PIN)":"إغلاق الشهر (رمز المالك)","No finished month to close yet.":"لا يوجد شهر منتهٍ للإغلاق بعد.","Reopen":"إعادة فتح","Reopened months":"الأشهر المعاد فتحها","Reason":"السبب","Reopen (owner PIN)":"إعادة فتح (رمز المالك)","Reopening lets records dated in this month be changed again. It is logged. Close the month again when you are done.":"إعادة الفتح تسمح بتعديل سجلات هذا الشهر مرة أخرى. يُسجل ذلك. أغلق الشهر مرة أخرى عند الانتهاء.","Month closed.":"تم إغلاق الشهر.","Month reopened.":"تمت إعادة فتح الشهر.","That month has not ended yet.":"ذلك الشهر لم ينتهِ بعد.","An entry inside a closed month is not the same as when the month was closed. This can come from another device that saved offline before the close. Open Close month to see which accounts changed.":"قيد داخل شهر مغلق ليس كما كان عند الإغلاق. قد يأتي ذلك من جهاز آخر حفظ دون اتصال قبل الإغلاق. افتح إغلاق الشهر لمعرفة الحسابات التي تغيرت."});
+AR_RX.push([/^Accounts are closed up to (\S+)\. Nothing dated in a closed month can be added, changed or cancelled\. Make the correction with today's date\.$/, "الحسابات مغلقة حتى $1. لا يمكن إضافة أو تعديل أو إلغاء أي شيء بتاريخ شهر مغلق. صحّح بتاريخ اليوم."]);
+AR_RX.push([/^Closed months unchanged \(up to (\S+)\)$/, "الأشهر المغلقة لم تتغير (حتى $1)"]);
+AR_RX.push([/^(\d+) checks are red on the Checks page\. Fix them, or write why in the note\.$/, "$1 من التدقيقات حمراء. أصلحها أو اكتب السبب في الملاحظة."]);
+AR_RX.push([/^check number (\S+)$/, "رقم التحقق $1"]);
 window.ERP_VIEWS.books = booksView;
 TIPS.books = "Accounts are worked out from your sales, invoices, payments and expenses. Type only opening balances and corrections.";
 document.head.insertAdjacentHTML("beforeend", `<style>table.bk{border-collapse:collapse;width:100%;font-size:13.5px}table.bk th,table.bk td{padding:7px 8px;text-align:start;border-bottom:1px solid var(--line)}table.bk td.num,table.bk td:last-child:not(:first-child){text-align:end}table.bk tr.tot td{font-weight:600;background:var(--sunk)}.chip.on{background:var(--accent);color:var(--accent-ink)}.chks{display:grid;gap:10px}.chk{display:grid;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card,transparent)}.chk.bad{border-color:var(--bad,#b3261e)}.chk .r{display:flex;justify-content:space-between;gap:10px;align-items:center}</style>`);

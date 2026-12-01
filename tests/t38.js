@@ -83,7 +83,7 @@ const SHOTS = process.env.SHOTS;
     await p.evaluate(() => { S.moneyM = '2020-01'; render(); }); await p.waitForTimeout(100);
     ok('an old month with no data shows no charts', await p.evaluate(() => document.querySelectorAll('#view figure.ch').length === 0));
     // Accounts
-    await p.evaluate(() => { S.tab = 'books'; S.bk.view = 'pl'; S.bk.from = __mon(2) + '-01'; S.bk.to = today(); render(); }); await p.waitForTimeout(200);
+    await p.evaluate(() => { S.tab = 'books'; S.bk.view = 'pl'; S.bk.from = __mon(2) + '-01'; S.bk.to = __mon(0) + '-28'; render(); }); await p.waitForTimeout(200);
     const pl = await p.evaluate(() => { const f = document.querySelector('#view figure.ch'); return f && {t:f.querySelector('figcaption').textContent, rows:[...f.querySelectorAll('.chrow')].map(r => r.innerText.replace(/\s+/g, ' '))}; });
     ok('Profit and loss: chart of where the sales money went', pl && pl.t === 'Where the sales money went' && /^Sales 350,000/.test(pl.rows[0]) && pl.rows.some(r => /^Expenses 170,000/.test(r)) && /^Net profit 180,000/.test(pl.rows.at(-1)), pl);
     await p.evaluate(() => { S.bk.view = 'bs'; render(); }); await p.waitForTimeout(200);

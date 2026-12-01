@@ -2548,13 +2548,24 @@ function cashParts(d, keep){ // d = null: any date (a shift can run past midnigh
   const debtSales = sum(E.sales.filter(s => keep(s) && on(s)), s => payOf(s).debt), cardSales = sum(E.sales.filter(s => keep(s) && on(s)), s => payOf(s).card);
   const ref = sum(E.moves.filter(m => keep(m) && m.saleId && on(m) && m.refundBy === "cash"), m => m.refund); // cash given back for returns
   const via = viaTotals(E.sales.filter(s => keep(s) && on(s)));
-  return {sales, cin, sup, exp, ref, debtSales, cardSales, via, expected: sales + cin - sup - exp - ref};
+  // money moved in or out of the drawer by hand (to the bank, owner took or added). Cash taken out at the day close
+  // happens after the count, so it belongs to the next day's starting cash, not to the day being closed
+  const mv = sum(E.journal.filter(j => j.kind === "move" && keep(j) && on(j) && !(d != null && j.atClose)), cashOfMove);
+  return {sales, cin, sup, exp, ref, debtSales, cardSales, via, mv, expected: sales + cin - sup - exp - ref + mv};
 }
 const closeOf = d => E.closes.find(x => x.id === d) || null;
+const cashOfMove = j => (j.lines || []).reduce((a, l) => l.acct === "1000" ? a + n0(l.dr) - n0(l.cr) : a, 0);
+/* cash already in the drawer when a day starts: what was counted at the last day close, less what was taken out after
+   counting. Only closes saved by this version (v 2) carry over: older closes counted the day's takings alone */
+function carryInto(d){
+  const prev = E.closes.filter(c => !c.voided && c.v === 2 && c.id < d && isNum(c.counted)).sort((a, b) => a.id < b.id ? 1 : -1)[0]; if (!prev) return 0;
+  return n0(prev.counted) + E.journal.filter(j => j.kind === "move" && !j.voided && j.date === prev.id && (j.atClose || (j.at || "") > (prev.at || ""))).reduce((a, j) => a + cashOfMove(j), 0);
+}
 // a closed day shows what it was closed with; sales, payments and cancels made after closing are shown apart ("after")
 function dayCash(d){
-  const now = cashParts(d, x => !x.voided), cut = closeOf(d)?.at; if (!cut) return {...now, after:0};
-  const atClose = cashParts(d, x => (x.at || "") <= cut && (!x.voided || (x.voidedAt || "") > cut));
+  const carry = carryInto(d), withCarry = x => ({...x, carry, expected: x.expected + carry});
+  const now = withCarry(cashParts(d, x => !x.voided)), cut = closeOf(d)?.at; if (!cut) return {...now, after:0};
+  const atClose = withCarry(cashParts(d, x => (x.at || "") <= cut && (!x.voided || (x.voidedAt || "") > cut)));
   return {...atClose, closed:true, after: now.expected - atClose.expected, now};
 }
 function monthMoney(m){
@@ -2843,17 +2854,17 @@ function custSheet(id){
 function moneyView(){
   const d = today(), dc = dayCash(d), cl = E.closes.find(x => x.id === d), mm = monthMoney(S.moneyM);
   const exps = E.expenses.filter(x => !x.voided && ym(x.date) === S.moneyM).sort((a,b) => (b.date || "").localeCompare(a.date || ""));
-  return `<section class="sec"><div class="sechead"><h2>Cash box today · ${esc(d)}</h2></div>
-    <div class="sum"><div class="r"><span>Cash sales</span><span class="num">${iqd(dc.sales)}</span></div><div class="r"><span>Customers paid debt</span><span class="num">+${iqd(dc.cin)}</span></div><div class="r"><span>Paid to suppliers in cash</span><span class="num">−${iqd(dc.sup)}</span></div><div class="r"><span>Expenses from the box</span><span class="num">−${iqd(dc.exp)}</span></div><div class="r big"><span>Cash that should be in the box</span><span class="num">${iqd(dc.expected)}</span></div><div class="r"><span>Sold on debt today (not in the box)</span><span class="num">${iqd(dc.debtSales)}</span></div>${Object.keys(VIA).filter(v => v === "card" || dc.via[v]).map(v => `<div class="r"><span>${({card:"Paid by card today (not in the box)", zain:"Paid by Zain Cash today (not in the box)", qi:"Paid by Qi card today (not in the box)"})[v]}</span><span class="num">${iqd(dc.via[v])}</span></div>`).join("")}
+  return `<section class="sec"><div class="sechead"><h2>Cash box today · ${esc(d)}</h2>${isOwner() ? `<button type="button" data-xmove="1">Move money</button>` : ""}</div>
+    <div class="sum">${dc.carry ? `<div class="r"><span>In the box at the start of the day</span><span class="num">${iqd(dc.carry)}</span></div>` : ""}<div class="r"><span>Cash sales</span><span class="num">${iqd(dc.sales)}</span></div><div class="r"><span>Customers paid debt</span><span class="num">+${iqd(dc.cin)}</span></div><div class="r"><span>Paid to suppliers in cash</span><span class="num">−${iqd(dc.sup)}</span></div><div class="r"><span>Expenses from the box</span><span class="num">−${iqd(dc.exp)}</span></div>${dc.mv ? `<div class="r"><span>Money moved by hand (bank, owner)</span><span class="num">${dc.mv > 0 ? "+" : "−"}${iqd(Math.abs(dc.mv))}</span></div>` : ""}<div class="r big"><span>Cash that should be in the box</span><span class="num">${iqd(dc.expected)}</span></div><div class="r"><span>Sold on debt today (not in the box)</span><span class="num">${iqd(dc.debtSales)}</span></div>${Object.keys(VIA).filter(v => v === "card" || dc.via[v]).map(v => `<div class="r"><span>${({card:"Paid by card today (not in the box)", zain:"Paid by Zain Cash today (not in the box)", qi:"Paid by Qi card today (not in the box)"})[v]}</span><span class="num">${iqd(dc.via[v])}</span></div>`).join("")}
     ${dc.closed && dc.after ? `<div class="r"><span>Changes after closing (new sales, payments, cancels)</span><span class="num" style="color:var(--warn)">${dc.after > 0 ? "+" : "−"}${iqd(Math.abs(dc.after))}</span></div>` : ""}</div>
-    <form id="closeForm" class="sum" style="gap:10px"><b>Close the day</b><label>Cash counted in the box (IQD)<input id="clAmt" class="num" inputmode="numeric" value="${cl ? esc(cl.counted) : ""}" required></label>${cl ? `<p class="note">Closed${cl.lastBy ? " by " + esc(whoName(cl.lastBy)) : ""}: difference <b class="num" style="color:var(--${Math.abs(cl.diff) <= TOL ? "good" : "bad"})">${iqd(cl.diff)}</b></p>` : ""}<label>Note<input id="clNote" value="${esc(cl?.note || "")}"></label><button type="submit">${cl ? "Update day close" : "Save day close"}</button></form></section>
+    <form id="closeForm" class="sum" style="gap:10px"><b>Close the day</b><label>Cash counted in the box (IQD)<input id="clAmt" class="num" inputmode="numeric" value="${cl ? esc(cl.counted) : ""}" required></label>${cl ? `<p class="note">Closed${cl.lastBy ? " by " + esc(whoName(cl.lastBy)) : ""}: difference <b class="num" style="color:var(--${Math.abs(cl.diff) <= TOL ? "good" : "bad"})">${iqd(cl.diff)}</b></p>` : ""}<div class="grid2"><label>Cash taken out after counting (IQD)<input id="clTake" class="num" inputmode="numeric" value="${cl && cl.takeOut ? esc(cl.takeOut) : ""}" placeholder="0"></label><label>Taken by<select id="clTo"><option value="owner" ${cl?.takeTo === "bank" ? "" : "selected"}>Owner</option><option value="bank" ${cl?.takeTo === "bank" ? "selected" : ""}>To the bank</option></select></label></div><p class="note">What you leave in the box is tomorrow's starting cash.</p><label>Note<input id="clNote" value="${esc(cl?.note || "")}"></label><p class="err" id="clErr"></p><button type="submit">${cl ? "Update day close" : "Save day close"}</button></form></section>
   <section class="sec"><div class="sechead"><h2>Profit by month</h2><input id="moneyM" type="month" value="${esc(S.moneyM)}" style="width:auto"></div>
     ${moneyCharts(S.moneyM)}
     <div class="sum"><div class="r"><span>Sales (${mm.count})</span><span class="num">${iqd(mm.sales)}</span></div><div class="r"><span>Cost of what was sold</span><span class="num">−${iqd(mm.cost)}</span></div><div class="r big"><span>Gross profit</span><span class="num">${iqd(mm.gross)}</span></div><div class="r"><span>Expenses</span><span class="num">−${iqd(mm.expenses)}</span></div><div class="r"><span>${mm.writeoff < 0 ? "Extra stock found at counts" : "Expired, damaged or lost stock (less any found)"}</span><span class="num">${mm.writeoff < 0 ? "+" : "−"}${iqd(Math.abs(mm.writeoff))}</span></div><div class="r big"><span>Net profit</span><span class="num" style="color:var(--${mm.net >= 0 ? "good" : "bad"})">${iqd(mm.net)}</span></div><div class="r"><span>Bought from suppliers this month</span><span class="num">${iqd(mm.purchases)}</span></div></div>
     ${mm.noCost ? `<p class="note">Some sales or stock changes have no cost because the item has no purchase invoice yet, so profit may be a little off.</p>` : ""}</section>
   <section class="sec"><div class="sechead"><h2>Expenses</h2><button type="button" class="primary" data-xexp="1">+ Expense</button></div>
     <div class="list">${exps.length ? exps.map(x => `<div class="row" style="cursor:default"><span class="main"><span class="t">${esc(x.category)}</span><span class="s">${esc(x.date)}${x.note ? " · " + esc(x.note) : ""}${x.fromCash === false ? " · not from cash box" : ""}</span></span><span class="end"><span class="num">${iqd(x.amount)}</span><button type="button" class="danger" data-xexpvoid="${esc(x.id)}" style="padding:4px 10px">Cancel</button></span></div>`).join("") : `<div class="empty">No expenses this month.</div>`}</div>
-    ${Object.keys(mm.byCat).length ? `<div style="margin-top:10px">${expenseChart(mm.byCat)}</div>` : ""}</section>`;
+    ${Object.keys(mm.byCat).length ? `<div style="margin-top:10px">${expenseChart(mm.byCat)}</div>` : ""}</section>${movesSection(S.moneyM)}`;
 }
 function quickSettings(){
   const pins = catalog().filter(p => p.m?.quick).sort((a, b) => pname(a).localeCompare(pname(b)));
@@ -4131,8 +4142,16 @@ document.addEventListener("submit", async ev => {
     if (id === "closeForm"){
       const amt = num("#clAmt"); if (!isNum(amt)) return;
       if (closeOf(today())){ const by = await ownerOK(["Change today's day close"]); if (!by){ toast(NEED_OWNER); return; } }
-      const dc = cashParts(today(), x => !x.voided);
-      await write("closes/" + today(), {id:today(), counted:wIQD(amt), expected:dc.expected, diff:wIQD(amt) - dc.expected, note:$("#clNote").value.trim(), at:nowIso()}); toast("Day closed."); return;
+      const d = today(), dc = cashParts(d, x => !x.voided && !x.atClose), carry = carryInto(d), expected = carry + dc.expected, counted = wIQD(amt);
+      const take = wIQD(n0(parseNum($("#clTake")?.value))), to = $("#clTo")?.value === "bank" ? "bank" : "owner";
+      if (take < 0 || (take > 0 && take > counted)) return fail("#clErr", "Cash taken out can't be more than the cash counted.");
+      const at = nowIso();
+      await write("closes/" + d, {id:d, v:2, counted, carry, flow:dc.expected, expected, diff:counted - expected, takeOut:take, takeTo:to, note:$("#clNote").value.trim(), at});
+      const mid = "JE-CL-" + d, had = E.journal.find(j => j.id === mid);
+      if (take > 0) await write("journal/" + mid, {id:mid, kind:"move", type:to === "bank" ? "bank" : "draw", atClose:true, date:d, amount:take, desc:to === "bank" ? "Day close: cash to the bank" : "Day close: owner took the cash",
+        lines:[{acct:to === "bank" ? "1020" : "3100", dr:take}, {acct:"1000", cr:take}], by:S.staff?.id || null, at, voided:false});
+      else if (had && !had.voided) await write("journal/" + mid, {voided:true, voidedAt:at}, true);
+      toast("Day closed."); return;
     }
     if (id === "cfgForm"){
       if (!isOwner()){ toast("Only the owner can do this."); return; }
@@ -4567,32 +4586,40 @@ Object.assign(AR, {"Card":"بطاقة","Paid by card":"مدفوع بالبطاق
 /* ---- accounts (double entry). Nothing is typed twice: every journal entry is worked out from the sales, returns, invoices,
    supplier payments, customer payments, expenses and stock write-offs already in the app. Only opening balances and
    corrections are typed by the owner, as manual entries with a PIN. Every entry has equal debit and credit by construction ---- */
-const CHART = [["1000", "Cash box", "A"], ["1010", "Card and bank", "A"], ["1100", "Customer debts", "A"], ["1200", "Stock at cost", "A"], ["2000", "Supplier balances", "L"], ["3000", "Owner capital and opening balances", "E"],
-  ["4000", "Sales", "I"], ["4090", "Sales returns", "I"], ["4200", "Discounts received from suppliers", "I"], ["5000", "Cost of goods sold", "X"], ["5100", "Expenses", "X"], ["5300", "Stock losses and count differences", "X"]];
+const CHART = [["1000", "Cash box", "A"], ["1010", "Card", "A"], ["1011", "Zain Cash", "A"], ["1012", "Qi card", "A"], ["1020", "Bank", "A"], ["1100", "Customer debts", "A"], ["1200", "Stock at cost", "A"],
+  ["2000", "Supplier balances", "L"], ["3000", "Owner capital and opening balances", "E"], ["3100", "Owner drawings", "E"],
+  ["4000", "Sales", "I"], ["4090", "Sales returns", "I"], ["4200", "Discounts received from suppliers", "I"],
+  ["5000", "Cost of goods sold", "X"], ["5100", "Expenses", "X"], ["5110", "Card and wallet fees", "X"], ["5300", "Stock losses and count differences", "X"], ["5310", "Cash over and short", "X"]];
+// where non-cash money sits: card and Qi card wait for the bank (owner, 28 Nov 2026), Zain Cash stays in its wallet
+const VIA_ACCT = {card:"1010", zain:"1011", qi:"1012"}, MONEY_ACCTS = ["1000", "1010", "1011", "1012", "1020"];
+// supplier payments: cash from the box, a wallet from Zain Cash, anything else (transfer, cheque) from the bank
+const payAcct = m => /cash/i.test(m || "") ? "1000" : /wallet/i.test(m || "") ? "1011" : "1020";
 const ACCT = Object.fromEntries(CHART.map(([c, n, t]) => [c, {name:n, type:t}])), debitSide = c => "AX".includes(ACCT[c].type);
 S.bk = {view:"tb", from:today().slice(0, 8) + "01", to:today()};
 const inBooks = inv => inv.status !== "On Hold";
 function bkEntries(){
-  const out = [], bank = m => /cash/i.test(m || "") ? "1000" : "1010", unpriced = {n:0};
+  const out = [], unpriced = {n:0};
   const add = (date, src, ref, desc, lines, tag) => { const ls = [];
     for (const l of lines){ let dr = n0(l.dr), cr = n0(l.cr); if (dr < 0){ cr -= dr; dr = 0; } if (cr < 0){ dr -= cr; cr = 0; } if (dr || cr) ls.push({acct:l.acct, dr, cr, tag:l.tag || ""}); }
     if (ls.length) out.push({date:date || "", src, ref, desc, lines:ls, id:src + ref + out.length}); };
   for (const s of E.sales) if (!s.voided){ const p = payOf(s), c = saleCost(s);
-    add(s.date, "Sale", "#" + (s.no || s.id), s.method === "debt" ? "Sale on debt" : s.method === "card" || s.method === "split" ? "Sale p" + viaPaid(s, s.method === "split").slice(1) : "Sale paid in cash", [{acct:"1000", dr:p.cash}, {acct:"1010", dr:p.card}, {acct:"1100", dr:p.debt}, {acct:"4000", cr:s.total}, {acct:"5000", dr:c}, {acct:"1200", cr:c}]); }
-  for (const m of refundsWhere(() => true)){ const a = m.refundBy === "card" ? "1010" : m.refundBy === "debt" ? "1100" : "1000", v = -n0(m.q) * n0(m.cost);
+    add(s.date, "Sale", "#" + (s.no || s.id), s.method === "debt" ? "Sale on debt" : s.method === "card" || s.method === "split" ? "Sale p" + viaPaid(s, s.method === "split").slice(1) : "Sale paid in cash", [{acct:"1000", dr:p.cash}, {acct:VIA_ACCT[viaOf(s)], dr:p.card}, {acct:"1100", dr:p.debt}, {acct:"4000", cr:s.total}, {acct:"5000", dr:c}, {acct:"1200", cr:c}]); }
+  for (const m of refundsWhere(() => true)){ const a = m.refundBy === "card" ? VIA_ACCT[viaOf(E.sales.find(x => x.id === m.saleId))] : m.refundBy === "debt" ? "1100" : "1000", v = -n0(m.q) * n0(m.cost);
     add(m.date, "Return", "#" + (m.saleNo || m.saleId), "Customer return", [{acct:"4090", dr:m.refund}, {acct:a, cr:m.refund}, {acct:"1200", dr:v}, {acct:"5000", cr:v}]); }
   // owner's rule (2026-11-28): an invoice counts in the books as soon as it is saved, the same moment its stock can be sold.
   // On Hold takes it out of stock and the books together; approval is a check, not a money event
   for (const inv of S.invoices) if (inBooks(inv)){ const t = calc(inv).total, sp = supplier(inv.supplierId);
     add(inv.date, "Purchase", inv.invoiceNo || inv.id, "Invoice from " + (sp?.name || "supplier"), [{acct:"1200", dr:t}, {acct:"2000", cr:t}]); }
   for (const p of S.payments) if (p.verified){ const a = n0(p.amount), d = n0(p.discount);
-    add(p.date, "Supplier payment", p.invoiceId || p.id, "Payment to " + (supplier(p.supplierId)?.name || "supplier"), [{acct:"2000", dr:a + d}, {acct:bank(p.method), cr:a}, {acct:"4200", cr:d}]); }
+    add(p.date, "Supplier payment", p.invoiceId || p.id, "Payment to " + (supplier(p.supplierId)?.name || "supplier"), [{acct:"2000", dr:a + d}, {acct:payAcct(p.method), cr:a}, {acct:"4200", cr:d}]); }
   for (const c of S.credits) if (c.verified) add(c.date, "Purchase return", c.invoiceId || c.id, "Goods returned to supplier", [{acct:"2000", dr:c.amount}, {acct:"1200", cr:c.amount}]);
   for (const x of E.custpays) if (!x.voided) add(x.date, "Customer payment", x.id, "Debt paid by customer", [{acct:"1000", dr:x.amount}, {acct:"1100", cr:x.amount}]);
-  for (const x of E.expenses) if (!x.voided) add(x.date, "Expense", x.id, x.category || "Expense", [{acct:"5100", dr:x.amount, tag:x.category || "Other"}, {acct:x.fromCash !== false ? "1000" : "1010", cr:x.amount}]);
+  for (const x of E.expenses) if (!x.voided) add(x.date, "Expense", x.id, x.category || "Expense", [{acct:"5100", dr:x.amount, tag:x.category || "Other"}, {acct:x.fromCash !== false ? "1000" : "1020", cr:x.amount}]);
   for (const m of E.moves) if (!m.saleId && !m.voided){ if (m.cost == null) unpriced.n++; const v = n0(m.q) * n0(m.cost);
     add(m.date, "Stock", m.id, m.reason || "Stock change", [{acct:"5300", dr:v, tag:m.reason || "Other"}, {acct:"1200", cr:v}]); }
-  for (const j of E.journal) if (!j.voided) add(j.date, "Manual", j.ref || j.id, j.desc || "Manual entry", (j.lines || []).map(l => ({acct:l.acct, dr:l.dr, cr:l.cr})));
+  // day close: money missing from the drawer (or extra in it) is a cost (or a gain), so the books' cash follows the count
+  for (const c of E.closes) if (!c.voided && isNum(c.diff) && Math.round(c.diff)) add(c.id, "Cash count", c.id, "Day close difference", [{acct:"1000", dr:c.diff}, {acct:"5310", cr:c.diff}]);
+  for (const j of E.journal) if (!j.voided) add(j.date, j.kind === "move" ? "Money moved" : "Manual", j.ref || j.id, j.desc || "Manual entry", (j.lines || []).map(l => ({acct:l.acct, dr:l.dr, cr:l.cr})));
   out.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0); out.unpriced = unpriced.n; return out;
 }
 function bkBal(entries, from, to){ const b = {};
@@ -4613,20 +4640,21 @@ function bkTB(en){ const b = bkBal(en, null, S.bk.to); let dt = 0, ct = 0;
 function bkPL(en){ const b = bkBal(en, S.bk.from, S.bk.to), net = a => bkNet(b, a), sales = net("4000"), ret = net("4090"), cogs = net("5000"), disc = net("4200"), loss = net("5300");
   const tags = {}; for (const e of en) if (e.date >= S.bk.from && e.date <= S.bk.to) for (const l of e.lines) if (l.acct === "5100") tags[l.tag] = (tags[l.tag] || 0) + l.dr - l.cr;
   const lossTags = {}; for (const e of en) if (e.date >= S.bk.from && e.date <= S.bk.to) for (const l of e.lines) if (l.acct === "5300") lossTags[l.tag] = (lossTags[l.tag] || 0) + l.dr - l.cr;
-  const exp = net("5100"), gross = sales - ret - cogs, profit = gross + disc - exp - loss, r = (l, v, cls = "") => `<tr class="${cls}"><td>${l}</td><td>${bkN(v)}</td></tr>`;
+  const exp = net("5100"), fees = net("5110"), short = net("5310"), gross = sales - ret - cogs, profit = gross + disc - exp - fees - loss - short, r = (l, v, cls = "") => `<tr class="${cls}"><td>${l}</td><td>${bkN(v)}</td></tr>`;
   return bkTable([r("Sales", sales), r("Sales returns", -ret), r("Cost of goods sold", -cogs), r("Gross profit", gross, "tot"), r("Discounts received from suppliers", disc),
-    ...Object.entries(tags).sort().map(([k, v]) => r("Expense: " + esc(k), -v)), ...Object.entries(lossTags).sort().map(([k, v]) => r("Stock: " + esc(k), -v)), r("Net profit", profit, "tot")], ["Profit and loss", "IQD"]) + plChart(sales - ret, cogs, exp, loss, profit); }
+    ...Object.entries(tags).sort().map(([k, v]) => r("Expense: " + esc(k), -v)), ...Object.entries(lossTags).sort().map(([k, v]) => r("Stock: " + esc(k), -v)), ...(fees ? [r("Card and wallet fees", -fees)] : []), ...(short ? [r("Cash over and short", -short)] : []), r("Net profit", profit, "tot")], ["Profit and loss", "IQD"]) + plChart(sales - ret, cogs, exp + fees, loss + short, profit); }
 function bkBS(en){ const b = bkBal(en, null, S.bk.to), a = c => bkNet(b, c), r = (l, v, cls = "") => `<tr class="${cls}"><td>${l}</td><td>${bkN(v)}</td></tr>`;
-  const assets = a("1000") + a("1010") + a("1100") + a("1200"), liab = a("2000"), profit = a("4000") - a("4090") - a("5000") + a("4200") - a("5100") - a("5300"), eq = a("3000") + profit;
-  return bkTable([r("Cash box", a("1000")), r("Card and bank", a("1010")), r("Customer debts", a("1100")), r("Stock at cost", a("1200")), r("Total assets", assets, "tot"),
-    r("Supplier balances", liab), r("Owner capital and opening balances", a("3000")), r("Profit to date", profit), r("Total liabilities and capital", liab + eq, "tot")], ["Balance sheet", "IQD"])
-    + bsChart(a("1000"), a("1010"), a("1100"), a("1200"), liab)
+  const sumT = t => CHART.filter(c => c[2] === t).reduce((v, [c]) => v + a(c), 0), wallets = ["1010", "1011", "1012", "1020"].reduce((v, c) => v + a(c), 0);
+  const assets = sumT("A"), liab = sumT("L"), profit = sumT("I") - sumT("X"), eq = sumT("E") + profit; // drawings are a debit on the owner's share, so they come out negative here
+  return bkTable([r("Cash box", a("1000")), ...["1010", "1011", "1012", "1020"].filter(c => a(c)).map(c => r(ACCT[c].name, a(c))), r("Customer debts", a("1100")), r("Stock at cost", a("1200")), r("Total assets", assets, "tot"),
+    r("Supplier balances", liab), r("Owner capital and opening balances", a("3000")), ...(a("3100") ? [r("Owner drawings", a("3100"))] : []), r("Profit to date", profit), r("Total liabilities and capital", liab + eq, "tot")], ["Balance sheet", "IQD"])
+    + bsChart(a("1000"), wallets, a("1100"), a("1200"), liab)
     + `<p class="note">${Math.round(assets) === Math.round(liab + eq) ? "Assets equal liabilities plus capital." : "Assets and liabilities plus capital differ. Tell the developer."}</p>`
     + (a("1200") < 0 ? `<p class="banner">Stock at cost is below zero. You have sold stock that was never entered through an approved invoice. Add your opening stock value as a manual entry.</p>` : ""); }
 function bkJournal(en){ const list = en.filter(e => e.date >= S.bk.from && e.date <= S.bk.to).slice(-200).reverse();
   return `<p class="note">${list.length} entries shown (newest 200). The export has all of them.</p>` + (list.length ? list.map(e => `<div class="list" style="margin-bottom:8px"><div class="row" style="cursor:default"><span class="main"><span class="t">${esc(e.date)} · ${esc(e.src)} ${esc(String(e.ref))}</span><span class="s">${esc(e.desc)}</span></span></div>
     ${e.lines.map(l => `<div class="row" style="cursor:default;padding-block:4px"><span class="main"><span class="s">${esc(l.acct)} ${esc(ACCT[l.acct]?.name || "")}</span></span><span class="num">${l.dr ? Math.round(l.dr).toLocaleString("en-US") : ""}</span><span class="num" style="min-width:90px;text-align:end">${l.cr ? Math.round(l.cr).toLocaleString("en-US") : ""}</span></div>`).join("")}</div>`).join("") : `<div class="empty">No entries in these dates.</div>`); }
-function bkManual(){ const mine = E.journal.filter(j => !j.voided).sort((a, b) => b.date < a.date ? -1 : 1);
+function bkManual(){ const mine = E.journal.filter(j => !j.voided && j.kind !== "move").sort((a, b) => b.date < a.date ? -1 : 1);
   return `<p class="note">Use a manual entry only for opening balances (cash in the box, stock value, owner capital) and corrections. Everything else is worked out from your records.</p>
     <button type="button" class="primary" data-xbkadd="1">+ Manual entry</button>
     <div class="list" style="margin-top:10px">${mine.length ? mine.map(j => `<div class="row" style="cursor:default"><span class="main"><span class="t">${esc(j.date)} · ${esc(j.desc || "")}</span><span class="s">${(j.lines || []).map(l => esc(l.acct) + (l.dr ? " Dr " : " Cr ") + Math.round(l.dr || l.cr).toLocaleString("en-US")).join(" · ")}</span></span><button type="button" data-xbkvoid="${esc(j.id)}">Cancel</button></div>`).join("") : `<div class="empty">No manual entries yet.</div>`}</div>`; }
@@ -4652,9 +4680,15 @@ function bkChecks(en){
   if (open) gaps.push("Supplier opening balances are not in the books until you add them as a manual entry (Cr 2000): " + Math.round(open).toLocaleString("en-US") + " IQD.");
   row("Supplier debt", a("2000"), sup, gaps.join(" ") || "A supplier payment or return may not be linked to an invoice of that supplier.");
   const last = E.closes.filter(c => !c.voided && isNum(c.counted)).sort((x, y) => x.id < y.id ? 1 : -1)[0];
-  if (last){ const bc = bkNet(bkBal(en, null, last.id), "1000");
-    row("Cash box (last day close, " + esc(last.id) + ")", bc, last.counted, "The books count every sale, expense and payment in cash. Cash taken out of the drawer (to the bank, or by the owner) and day close differences cannot be recorded yet. That comes in the next step."); }
+  if (last){ const bc = bkNet(bkBal(en, null, last.id), "1000"), left = n0(last.counted) + E.journal.filter(j => j.kind === "move" && !j.voided && j.date === last.id && (j.atClose || (j.at || "") > (last.at || ""))).reduce((t, j) => t + cashOfMove(j), 0);
+    row("Cash box (last day close, " + esc(last.id) + ")", bc, left, "If cash was taken out of the drawer before Move money existed, the books still count it. Add one manual entry for it: debit 3100 Owner drawings, credit 1000 Cash box."); }
   else rows.push(`<div class="chk"><b>Cash box</b><p class="note">No day close yet. Close the day on Cash box to compare.</p></div>`);
+  // card, Qi, Zain and bank: the owner types the balance from the statement; the books up to that date must agree
+  const st = E.cfg.stmt || {};
+  for (const c of ["1010", "1011", "1012", "1020"]){ const x = st[c], used = b[c] || x;
+    if (!used) continue;
+    if (x && isNum(x.amt)) row(esc(ACCT[c].name) + " (statement " + esc(x.date) + ")", bkNet(bkBal(en, null, x.date), c), x.amt, "Money arrived, a fee, or a refund that is not recorded yet. Use Move money on Cash box for money that arrived in the bank and for fees.");
+    rows.push(`<form class="chk stmt" data-acct="${c}"><b>${esc(ACCT[c].name)}: balance on the statement</b><div class="grid2"><label>Balance (IQD)<input id="st${c}" class="num" inputmode="numeric" value="${x ? esc(x.amt) : ""}"></label><label>On date<input id="sd${c}" type="date" max="${today()}" value="${esc(x?.date || today())}"></label></div><button type="submit">Save statement balance</button></form>`); }
   return `<p class="note">Each line compares the books with what the app shows elsewhere. Green means they agree.</p><div class="chks">${rows.join("")}</div>`;
 }
 function booksView(){
@@ -4708,6 +4742,55 @@ document.addEventListener("click", async ev => { const t = ev.target.closest("bu
 document.addEventListener("change", ev => { const i = ev.target.id; if (i === "bkFrom" || i === "bkTo"){ S.bk[i === "bkFrom" ? "from" : "to"] = ev.target.value || S.bk[i === "bkFrom" ? "from" : "to"]; render(); } });
 Object.assign(AR, {"Checks":"التدقيق","Matches":"متطابق","Differs":"مختلف","In the books":"في الدفاتر","Real":"الفعلي","Difference":"الفرق","Books balance":"توازن الدفاتر","Supplier debt":"ديون الموردين","Each line compares the books with what the app shows elsewhere. Green means they agree.":"كل سطر يقارن الدفاتر بما يظهره التطبيق في مكان آخر. الأخضر يعني أنهما متفقان.","No day close yet. Close the day on Cash box to compare.":"لا يوجد إغلاق يومي بعد. أغلق اليوم من صندوق النقد للمقارنة.","Debit and credit differ. Tell the developer.":"المدين والدائن مختلفان. أخبر المطور.","The Stock screen value differs from the books. This happens when stock was sold past zero, when a stock change has no cost, or when a return to a supplier was not at cost. Opening stock that was never entered as a manual entry also shows here.":"قيمة شاشة المخزون تختلف عن الدفاتر. يحدث هذا عند البيع بعد نفاد المخزون، أو عند تغيير مخزون بلا كلفة، أو عند إرجاع للمورد بغير سعر الكلفة. ويظهر هنا أيضاً المخزون الافتتاحي الذي لم يُدخل كقيد يدوي.","The books count every sale, expense and payment in cash. Cash taken out of the drawer (to the bank, or by the owner) and day close differences cannot be recorded yet. That comes in the next step.":"الدفاتر تحسب كل بيع ومصروف ودفعة نقدية. سحب النقد من الدرج (إلى المصرف أو من قبل المالك) وفروقات الإغلاق اليومي لا يمكن تسجيلها بعد. سيأتي ذلك في الخطوة التالية.","A supplier payment or return may not be linked to an invoice of that supplier.":"قد تكون دفعة أو مرتجع لمورد غير مرتبطة بفاتورة لذلك المورد."});
 AR_RX.push([/^Cash box \(last day close, (\d{4}-\d\d-\d\d)\)$/, "صندوق النقد (آخر إغلاق يومي، $1)"]);
+
+/* ---- Move money (owner): cash to the bank, owner took or put in cash, card / Qi / Zain money arriving in the bank.
+   Each move is a journal record (kind "move") with its own debit and credit lines, so it syncs, shows in the books and
+   in the cash box like any other record ---- */
+const MOVE_TYPES = {bank:"Cash box to the bank", draw:"Owner took cash", add:"Owner put cash in", land:"Card, Qi or Zain money arrived in the bank"};
+function moveLines(type, amt, from, fee){
+  if (type === "bank") return [{acct:"1020", dr:amt}, {acct:"1000", cr:amt}];
+  if (type === "draw") return [{acct:"3100", dr:amt}, {acct:"1000", cr:amt}];
+  if (type === "add") return [{acct:"1000", dr:amt}, {acct:"3000", cr:amt}];
+  return [{acct:"1020", dr:amt}, ...(fee ? [{acct:"5110", dr:fee}] : []), {acct:from, cr:amt + fee}];
+}
+function movesSection(m){
+  const list = E.journal.filter(j => j.kind === "move" && !j.voided && ym(j.date) === m).sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+  if (!list.length) return "";
+  return `<section class="sec"><div class="sechead"><h2>Money moved</h2></div><div class="list">${list.map(j => `<div class="row" style="cursor:default"><span class="main"><span class="t">${esc(j.desc || "")}</span><span class="s">${esc(j.date)}${j.note ? " · " + esc(j.note) : ""}${j.fee ? " · fee " + iqd(j.fee) : ""}</span></span><span class="end"><span class="num">${iqd(j.amount)}</span>${isOwner() && !j.atClose ? `<button type="button" data-xmvvoid="${esc(j.id)}">Cancel</button>` : ""}</span></div>`).join("")}</div></section>`;
+}
+function moveSheet(){
+  openSheet("Move money", `<form id="mvForm" style="display:grid;gap:10px"><label>What happened<select id="mvType">${Object.entries(MOVE_TYPES).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
+    <div class="grid2" id="mvLand" hidden><label>From<select id="mvFrom"><option value="1010">Card</option><option value="1012">Qi card</option><option value="1011">Zain Cash</option></select></label><label>Fee kept by them (IQD)<input id="mvFee" class="num" inputmode="numeric" placeholder="0"></label></div>
+    <div class="grid2"><label><span id="mvAmtL">Amount (IQD)</span><input id="mvAmt" class="num" inputmode="numeric" required></label><label>Date<input id="mvDate" type="date" value="${today()}" max="${today()}"></label></div>
+    <label>Note<input id="mvNote" placeholder="Receipt or statement number"></label><p class="err" id="mvErr"></p><button type="submit" class="primary">Save (owner PIN)</button></form>`);
+  if (S.lang === "ar") translate($("#sheet"));
+}
+document.addEventListener("change", ev => { if (ev.target.id !== "mvType") return; const land = ev.target.value === "land";
+  $("#mvLand").hidden = !land; $("#mvAmtL").textContent = land ? "Amount that arrived in the bank (IQD)" : "Amount (IQD)"; });
+document.addEventListener("submit", async ev => { if (ev.target.id !== "mvForm") return; ev.preventDefault(); if (!isOwner()) return;
+  const err = m => { $("#mvErr").textContent = m; }, type = $("#mvType").value, amt = wIQD(n0(parseNum($("#mvAmt").value))), date = $("#mvDate").value || today();
+  const land = type === "land", fee = land ? wIQD(n0(parseNum($("#mvFee").value))) : 0, from = $("#mvFrom").value;
+  if (!(amt > 0) || fee < 0) return err("Enter the amount.");
+  if (date > today()) return err("Choose a date that is not in the future.");
+  if (E.cfg.lockTo && date <= E.cfg.lockTo) return err("That period is locked (up to " + E.cfg.lockTo + ").");
+  if (!land && date !== today() && closeOf(date)) return err("That day is already closed. Use today's date.");
+  const desc = land ? ACCT[from].name + " money arrived in the bank" : MOVE_TYPES[type];
+  const by = await ownerOK([`${desc}: ${amt.toLocaleString("en-US")} IQD`], {always:true}); if (!by) return;
+  const id = newId("JE"); try { await write("journal/" + id, {id, kind:"move", type, date, amount:amt, fee, from:land ? from : "1000", desc, note:$("#mvNote").value.trim(), lines:moveLines(type, amt, from, fee), by, at:nowIso(), voided:false});
+    closeSheet(); toast("Saved."); render(); } catch(x){ err(x.message); } });
+document.addEventListener("click", async ev => { const t = ev.target.closest("button"); if (!t) return; const d = t.dataset;
+  if (d.xmove){ if (isOwner()) moveSheet(); return; }
+  if (d.xmvvoid){ if (!isOwner()) return; const j = E.journal.find(x => x.id === d.xmvvoid); if (!j) return;
+    if (E.cfg.lockTo && j.date <= E.cfg.lockTo){ toast("That period is locked."); return; }
+    const by = await ownerOK([`Cancel: ${j.desc} (${n0(j.amount).toLocaleString("en-US")} IQD)`], {always:true}); if (!by) return;
+    try { await write("journal/" + j.id, {voided:true, voidedBy:by, voidedAt:nowIso()}, true); toast("Cancelled."); render(); } catch(x){ toast(x.message); } } });
+Object.assign(AR, {"Move money":"نقل المال","Money moved":"المال المنقول","What happened":"ماذا حدث","Cash box to the bank":"من صندوق النقد إلى المصرف","Owner took cash":"المالك أخذ نقداً","Owner put cash in":"المالك أضاف نقداً","Card, Qi or Zain money arrived in the bank":"وصل مال البطاقة أو كي أو زين إلى المصرف","From":"من","Fee kept by them (IQD)":"العمولة المقتطعة (دينار)","Amount (IQD)":"المبلغ (دينار)","Amount that arrived in the bank (IQD)":"المبلغ الذي وصل إلى المصرف (دينار)","Receipt or statement number":"رقم الوصل أو الكشف","Save (owner PIN)":"حفظ (رمز المالك)","Enter the amount.":"أدخل المبلغ.","Saved.":"تم الحفظ.","Cancelled.":"تم الإلغاء.","Card":"بطاقة","Zain Cash":"زين كاش","Qi card":"كي كارد","Bank":"المصرف","Owner drawings":"مسحوبات المالك","Card and wallet fees":"عمولات البطاقة والمحافظ","Cash over and short":"زيادة ونقص النقد","Card, wallets and bank":"البطاقة والمحافظ والمصرف","In the box at the start of the day":"في الصندوق عند بداية اليوم","Money moved by hand (bank, owner)":"مال نُقل يدوياً (المصرف، المالك)","Cash taken out after counting (IQD)":"النقد المسحوب بعد العد (دينار)","Taken by":"أخذه","Owner":"المالك","To the bank":"إلى المصرف","What you leave in the box is tomorrow's starting cash.":"ما تتركه في الصندوق هو نقد بداية الغد.","Cash taken out can't be more than the cash counted.":"لا يمكن أن يكون النقد المسحوب أكثر من النقد المعدود.","Day close: cash to the bank":"إغلاق اليوم: النقد إلى المصرف","Day close: owner took the cash":"إغلاق اليوم: المالك أخذ النقد","Card money arrived in the bank":"وصل مال البطاقة إلى المصرف","Qi card money arrived in the bank":"وصل مال كي كارد إلى المصرف","Zain Cash money arrived in the bank":"وصل مال زين كاش إلى المصرف","Day close difference":"فرق إغلاق اليوم"});
+document.addEventListener("submit", async ev => { const f = ev.target; if (!f.classList?.contains("stmt")) return; ev.preventDefault(); if (!isOwner()) return;
+  const c = f.dataset.acct, amt = parseNum($("#st" + c).value), date = $("#sd" + c).value || today(); if (!isNum(amt) || date > today()) return;
+  try { await write("meta/erp", {...E.cfg, stmt:{...(E.cfg.stmt || {}), [c]:{amt:wIQD(amt), date, at:nowIso()}}}); toast("Saved."); render(); } catch(x){ toast(x.message); } });
+Object.assign(AR, {"Save statement balance":"حفظ رصيد الكشف","Balance (IQD)":"الرصيد (دينار)","On date":"بتاريخ","If cash was taken out of the drawer before Move money existed, the books still count it. Add one manual entry for it: debit 3100 Owner drawings, credit 1000 Cash box.":"إذا سُحب نقد من الدرج قبل وجود نقل المال، فالدفاتر ما زالت تحسبه. أضف قيداً يدوياً واحداً: مدين 3100 مسحوبات المالك، دائن 1000 صندوق النقد.","Money arrived, a fee, or a refund that is not recorded yet. Use Move money on Cash box for money that arrived in the bank and for fees.":"مال وصل أو عمولة أو استرجاع لم يُسجل بعد. استخدم نقل المال في صندوق النقد للمال الواصل إلى المصرف وللعمولات."});
+AR_RX.push([/^(Card|Zain Cash|Qi card|Bank): balance on the statement$/, (m, a) => ({Card:"بطاقة", "Zain Cash":"زين كاش", "Qi card":"كي كارد", Bank:"المصرف"})[a] + ": الرصيد في الكشف"]);
+AR_RX.push([/^(Card|Zain Cash|Qi card|Bank) \(statement (\d{4}-\d\d-\d\d)\)$/, (m, a, d) => ({Card:"بطاقة", "Zain Cash":"زين كاش", "Qi card":"كي كارد", Bank:"المصرف"})[a] + " (كشف " + d + ")"]);
 window.ERP_VIEWS.books = booksView;
 TIPS.books = "Accounts are worked out from your sales, invoices, payments and expenses. Type only opening balances and corrections.";
 document.head.insertAdjacentHTML("beforeend", `<style>table.bk{border-collapse:collapse;width:100%;font-size:13.5px}table.bk th,table.bk td{padding:7px 8px;text-align:start;border-bottom:1px solid var(--line)}table.bk td.num,table.bk td:last-child:not(:first-child){text-align:end}table.bk tr.tot td{font-weight:600;background:var(--sunk)}.chip.on{background:var(--accent);color:var(--accent-ink)}.chks{display:grid;gap:10px}.chk{display:grid;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card,transparent)}.chk.bad{border-color:var(--bad,#b3261e)}.chk .r{display:flex;justify-content:space-between;gap:10px;align-items:center}</style>`);
@@ -4764,7 +4847,7 @@ function plChart(sales, cogs, exp, loss, profit){
   return chBars("Where the sales money went", [{label:"Sales", v:sales, cls:"c1"}, {label:"Cost of goods sold", v:cogs, cls:"cm"}, {label:"Expenses", v:exp, cls:"cm"},
     {label:"Stock losses and count differences", v:loss, cls:"cm"}, {label:profit < 0 ? "Net loss" : "Net profit", v:profit, cls:profit < 0 ? "cbad" : "c2"}]);
 }
-const bsChart = (cash, bank, debts, stock, liab) => chBars("What you own and what you owe", [{label:"Cash box", v:cash}, {label:"Card and bank", v:bank}, {label:"Customer debts", v:debts},
+const bsChart = (cash, bank, debts, stock, liab) => chBars("What you own and what you owe", [{label:"Cash box", v:cash}, {label:"Card, wallets and bank", v:bank}, {label:"Customer debts", v:debts},
   {label:"Stock at cost", v:stock}, {label:"Supplier balances", v:liab, cls:"c2"}]);
 { const tipFor = col => { const ch = col.closest(".ch"), tip = ch?.querySelector(".chtip"); if (!tip) return;
     tip.innerHTML = col.dataset.chtip; tip.hidden = false; if (S.lang === "ar") translate(tip);
